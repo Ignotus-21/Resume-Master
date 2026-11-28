@@ -410,7 +410,10 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
                 <div className="p-4">
                   {/* No autoRun: a scan is one Gemini call, so it runs when the
                       user clicks "Run match scan", not every time the panel opens. */}
-                  <MatchPanel jobs={jobs} defaultJobId={(doc.job as any)?._id} />
+                  {/* Keyed by resume: the panel keeps its own job selection, so
+                      without a remount it would still hold the previous resume's
+                      job after a switch and scan against the wrong one. */}
+                  <MatchPanel key={doc._id} jobs={jobs} defaultJobId={(doc.job as any)?._id} />
                 </div>
               )}
             </div>

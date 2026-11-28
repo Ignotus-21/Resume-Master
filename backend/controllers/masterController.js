@@ -3,7 +3,7 @@ const { parseResumeData } = require('../services/geminiService');
 const { enforceGeminiQuota } = require('../utils/geminiGate');
 const { respondError } = require('../utils/aiError');
 const fs = require('fs');
-const pdfParse = require('pdf-parse');
+const { PDFParse } = require('pdf-parse');
 
 // Fields a client is allowed to set on their own profile. Notably excludes
 // `owner` (and Mongo internals) so a caller can't reassign/orphan the record.
@@ -140,7 +140,12 @@ const uploadResume = async (req, res) => {
       const mammoth = require('mammoth');
       text = (await mammoth.extractRawText({ buffer: dataBuffer })).value;
     } else {
-      text = (await pdfParse(dataBuffer)).text;
+      const parser = new PDFParse({ data: dataBuffer });
+      try {
+        text = (await parser.getText()).text;
+      } finally {
+        await parser.destroy();
+      }
     }
     if (!text || !text.trim()) {
       fs.unlinkSync(req.file.path);

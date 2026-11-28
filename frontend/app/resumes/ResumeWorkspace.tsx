@@ -21,6 +21,7 @@ import { generateDocx } from './generateDocx';
 import type { useWorkspace } from './useWorkspace';
 import type { SectionKey, TemplateId } from '@/lib/resumeSchema';
 import { DEFAULT_DESIGN, sectionTitle, sectionHasContent } from '@/lib/resumeSchema';
+import { RAIL_CLOSED_QUERY } from '@/lib/workspaceLayout';
 
 // The Overleaf-shaped shell: LEFT outline + version list, CENTER Visual|Code,
 // RIGHT live PDF. Code|Visual is the architecture: structured docs generate
@@ -41,7 +42,13 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
   } = ws;
 
   const [view, setView] = useState<'visual' | 'code'>('visual');
-  const [railOpen, setRailOpen] = useState(true);
+  // One check when the workspace mounts: on a laptop-width window the rail
+  // starts closed so the editor column is wide enough to type in. The toggle
+  // in the toolbar opens it. (The workspace only renders in the browser, once
+  // a document is open, so `window` is available here.)
+  const [railOpen, setRailOpen] = useState(
+    () => typeof window === 'undefined' || !window.matchMedia(RAIL_CLOSED_QUERY).matches
+  );
   const [sidePanel, setSidePanel] = useState<null | 'design' | 'templates' | 'feedback'>(null);
   const [showEject, setShowEject] = useState(false);
   const [showRevert, setShowRevert] = useState(false);
@@ -345,7 +352,7 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
         )}
 
         {/* CENTER pane */}
-        <div className="flex-1 min-w-0 min-h-0" style={{ width: `${100 - rightWidth}%` }}>
+        <div className="flex-1 min-w-0 min-h-0">
           {view === 'visual' && !isLatexMode ? (
             <VisualEditor
               content={doc.content || {}}
@@ -444,6 +451,13 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
 // fill-in, not a layout jump.
 function WorkspaceSkeleton() {
   const line = (w: string) => <div className={`h-3 rounded bg-[#e8eaed] animate-pulse ${w}`} />;
+  // Generation is one request with nothing to report, so the only honest
+  // progress signal is how long it has been running.
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
   return (
     <div className="flex flex-col flex-1 min-h-0 border border-[#dadce0] rounded-xl overflow-hidden bg-white">
       <div className="flex items-center gap-2 px-3 py-2.5 bg-[#f8f9fa] border-b border-[#dadce0]">
@@ -452,6 +466,7 @@ function WorkspaceSkeleton() {
         <div className="flex-1" />
         <span className="flex items-center gap-2 text-sm font-medium text-[#1a73e8]">
           <Loader2 className="h-4 w-4 animate-spin" /> Tailoring your resume…
+          <span className="tabular-nums text-[#5f6368]" aria-label={`${seconds} seconds elapsed`}>{seconds}s</span>
         </span>
       </div>
       <div className="flex flex-1 min-h-0">

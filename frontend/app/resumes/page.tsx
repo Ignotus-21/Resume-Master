@@ -1,5 +1,5 @@
 'use client';
-import { useState, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Sparkles, Loader2, ClipboardPaste, Briefcase } from 'lucide-react';
@@ -8,6 +8,7 @@ import { useWorkspace } from './useWorkspace';
 import { ResumeWorkspace } from './ResumeWorkspace';
 import { ImportFlow } from './ImportFlow';
 import { TEMPLATE_IDS, TEMPLATE_LABELS, type TemplateId } from '@/lib/resumeSchema';
+import { workspacePageHeight } from '@/lib/workspaceLayout';
 
 // M9 entry points: the primary path is "paste a JD -> Generate" (no job form
 // first — the Job record is created behind the scenes). A saved job from the
@@ -44,6 +45,29 @@ function ResumesPageContent() {
   const [mode, setMode] = useState<'paste' | 'saved'>(preSelectedJobId ? 'saved' : 'paste');
   const [jdText, setJdText] = useState('');
 
+  // The page should end at the bottom of the window so the workspace fills
+  // what is left and scrolls inside itself. `h-screen` was a full window
+  // height starting below the navbar, so the page always overflowed by the
+  // navbar's height (more with the email banner). The height is measured:
+  // on mount, on window resize, and whenever something above changes size.
+  const pageRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = pageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      el.style.height = `${workspacePageHeight(window.innerHeight, top)}px`;
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    const observer = new ResizeObserver(measure);
+    observer.observe(document.body);
+    return () => {
+      window.removeEventListener('resize', measure);
+      observer.disconnect();
+    };
+  }, []);
+
   const hasProfile = profileHasContent(profile);
   const showOnboarding = profileLoaded && !hasProfile && !doc;
 
@@ -79,7 +103,7 @@ function ResumesPageContent() {
   );
 
   return (
-    <div className="p-4 max-w-full mx-auto h-screen flex flex-col">
+    <div ref={pageRef} className="p-4 max-w-full mx-auto h-screen flex flex-col">
       {showOnboarding ? (
         /* ---------- first-run onboarding: no profile yet ---------- */
         <Card className="no-print relative overflow-hidden mb-4 p-8">

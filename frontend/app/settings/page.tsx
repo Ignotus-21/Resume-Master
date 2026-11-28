@@ -5,6 +5,7 @@ import { KeyRound, Trash2, User as UserIcon, LogOut, ShieldCheck } from 'lucide-
 import { useAuth } from '@/lib/auth-context';
 import { apiFetch, apiJson, ApiError } from '@/lib/api';
 import { useToast } from '@/components/ui/Toast';
+import { useSubmitGuard } from '@/lib/useSubmitGuard';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { PageSpinner } from '@/components/ui/Spinner';
@@ -20,6 +21,7 @@ interface Quota {
 export default function SettingsPage() {
   const { user, loading, logout, refresh } = useAuth();
   const { showToast } = useToast();
+  const guard = useSubmitGuard();
   const router = useRouter();
   const [apiKey, setApiKey] = useState('');
   const [saving, setSaving] = useState(false);
@@ -67,13 +69,15 @@ export default function SettingsPage() {
 
   const handleRemoveKey = async () => {
     setConfirmRemoveKey(false);
-    try {
-      await apiFetch('/api/auth/gemini-key', { method: 'DELETE' });
-      showToast('API key removed', 'success');
-      await Promise.all([refresh(), fetchQuota()]);
-    } catch (error: any) {
-      showToast(error.message || 'Failed to remove API key', 'error');
-    }
+    await guard.run(async () => {
+      try {
+        await apiFetch('/api/auth/gemini-key', { method: 'DELETE' });
+        showToast('API key removed', 'success');
+        await Promise.all([refresh(), fetchQuota()]);
+      } catch (error: any) {
+        showToast(error.message || 'Failed to remove API key', 'error');
+      }
+    }, 'remove-key');
   };
 
   if (loading) return <PageSpinner label="Loading settings…" />;

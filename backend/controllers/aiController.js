@@ -136,7 +136,7 @@ const getHistory = async (req, res) => {
 // --- v2 content operations: JSON in, JSON out. Never LaTeX. -----------------
 
 const MAX_BULLET_LENGTH = 1000;
-const MAX_JD_LENGTH = 20000;
+const { MAX_JD_TEXT_LENGTH: MAX_JD_LENGTH } = require('../shared/limits');
 
 const rewriteBulletHandler = async (req, res) => {
   const { bullet, roleContext, jd } = req.body;

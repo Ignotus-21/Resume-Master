@@ -205,6 +205,138 @@ describe('flush', () => {
   });
 });
 
+describe('conflict (terminal save error)', () => {
+  class ConflictError extends Error {
+    status = 409;
+  }
+  const isTerminalError = (err: unknown) => err instanceof ConflictError;
+
+  it('a terminal error sends exactly one save and parks at conflict', async () => {
+    const save = vi.fn().mockRejectedValue(new ConflictError('changed elsewhere'));
+    const { states, onStateChange } = trackStates();
+    const saver = createAutosaver({ save, debounceMs: DEBOUNCE, isTerminalError, onStateChange });
+
+    saver.notifyChange();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(saver.getState()).toBe('conflict');
+    expect(states).toEqual(['pending', 'saving', 'conflict']);
+
+    // No retry ladder: nothing more is ever scheduled.
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(saver.isDirty()).toBe(true); // the edits are unsaved, not dropped
+  });
+
+  it('typing while parked sends nothing and stays at conflict', async () => {
+    const save = vi.fn().mockRejectedValue(new ConflictError('changed elsewhere'));
+    const saver = createAutosaver({ save, debounceMs: DEBOUNCE, isTerminalError });
+
+    saver.notifyChange();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE);
+    expect(saver.getState()).toBe('conflict');
+
+    for (let i = 0; i < 20; i++) {
+      saver.notifyChange();
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    await vi.advanceTimersByTimeAsync(DEBOUNCE * 4);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(saver.getState()).toBe('conflict');
+    expect(saver.isDirty()).toBe(true);
+  });
+
+  it('flush while parked returns false without calling save', async () => {
+    const save = vi.fn().mockRejectedValue(new ConflictError('changed elsewhere'));
+    const saver = createAutosaver({ save, debounceMs: DEBOUNCE, isTerminalError });
+
+    saver.notifyChange();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    expect(await saver.flush()).toBe(false);
+    saver.notifyChange();
+    expect(await saver.flush()).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(saver.getState()).toBe('conflict');
+  });
+
+  it('a flush that itself hits the terminal error returns false and parks', async () => {
+    const save = vi.fn().mockRejectedValue(new ConflictError('changed elsewhere'));
+    const saver = createAutosaver({ save, debounceMs: DEBOUNCE, isTerminalError });
+
+    saver.notifyChange();
+    expect(await saver.flush()).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(saver.getState()).toBe('conflict');
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('a terminal error during a retry stops the ladder', async () => {
+    const save = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.reject(new Error('network down')))
+      .mockImplementation(() => Promise.reject(new ConflictError('changed elsewhere')));
+    const saver = createAutosaver({ save, debounceMs: DEBOUNCE, backoffMs: () => 1000, isTerminalError });
+
+    saver.notifyChange();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE); // attempt 1: ordinary failure
+    expect(saver.getState()).toBe('retrying');
+    await vi.advanceTimersByTimeAsync(1000);     // retry 1: conflict
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(saver.getState()).toBe('conflict');
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('markClean leaves conflict, and later edits save normally again', async () => {
+    const save = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.reject(new ConflictError('changed elsewhere')))
+      .mockResolvedValue(undefined);
+    const saver = createAutosaver({ save, debounceMs: DEBOUNCE, isTerminalError });
+
+    saver.notifyChange();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE);
+    saver.notifyChange(); // typed while parked
+    expect(saver.getState()).toBe('conflict');
+
+    saver.markClean(); // the caller reloaded the server copy
+    expect(saver.getState()).toBe('saved');
+    expect(saver.isDirty()).toBe(false);
+    await vi.advanceTimersByTimeAsync(DEBOUNCE * 2);
+    expect(save).toHaveBeenCalledTimes(1); // the discarded edits are not sent
+
+    saver.notifyChange();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(saver.getState()).toBe('saved');
+  });
+
+  it('a non-terminal error still retries the full ladder (default four retries)', async () => {
+    const save = vi.fn().mockRejectedValue(new Error('500'));
+    const saver = createAutosaver({ save, debounceMs: DEBOUNCE, backoffMs: () => 1000, isTerminalError });
+
+    saver.notifyChange();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE);
+    for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(1000);
+    expect(save).toHaveBeenCalledTimes(5); // first attempt + four retries
+    expect(saver.getState()).toBe('failed');
+  });
+
+  it('without isTerminalError, a 409-shaped error is retried as before', async () => {
+    const save = vi.fn().mockRejectedValue(new ConflictError('changed elsewhere'));
+    const saver = createAutosaver({ save, debounceMs: DEBOUNCE, backoffMs: () => 1000, maxRetries: 1 });
+
+    saver.notifyChange();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(saver.getState()).toBe('failed');
+  });
+});
+
 describe('lifecycle', () => {
   it('markClean drops pending work without saving', async () => {
     const save = vi.fn().mockResolvedValue(undefined);

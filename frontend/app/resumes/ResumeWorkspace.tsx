@@ -36,7 +36,7 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
     resumes, jobs, doc, selectResume, patchDoc, setContent, setDesign, setTemplateId, setLatexSource,
     pdfData, pages, tex, compileErrors, compileLog, isCompiling,
     autoCompile, setAutoCompile, compile,
-    save, eject, revert, duplicate, remove,
+    save, reloadLatest, eject, revert, duplicate, remove,
     saveState, generating,
   } = ws;
 
@@ -265,6 +265,22 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
         )}
       </div>
 
+      {/* ------------------------------------------------ save conflict */}
+      {saveState === 'conflict' && (
+        <div role="alert" className="flex items-center gap-3 px-3 py-2 bg-[#fce8e6] border-b border-[#f5c6c2] text-sm text-[#a50e0e]">
+          <CloudOff className="h-4 w-4 shrink-0" />
+          <span className="flex-1">
+            This resume was changed in another tab. Saving is paused here. Reloading discards the unsaved edits in this tab.
+          </span>
+          <button
+            onClick={() => reloadLatest()}
+            className="shrink-0 px-3 py-1 rounded-lg text-sm font-semibold bg-[#d93025] text-white hover:opacity-90"
+          >
+            Reload latest
+          </button>
+        </div>
+      )}
+
       {/* ------------------------------------------------ main area */}
       <div ref={mainRef} className="flex flex-1 min-h-0">
         {/* LEFT rail */}
@@ -385,7 +401,12 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
               )}
               {sidePanel === 'feedback' && (
                 <div className="p-4">
-                  <MatchPanel jobs={jobs} defaultJobId={(doc.job as any)?._id} autoRun />
+                  {/* No autoRun: a scan is one Gemini call, so it runs when the
+                      user clicks "Run match scan", not every time the panel opens. */}
+                  {/* Keyed by resume: the panel keeps its own job selection, so
+                      without a remount it would still hold the previous resume's
+                      job after a switch and scan against the wrong one. */}
+                  <MatchPanel key={doc._id} jobs={jobs} defaultJobId={(doc.job as any)?._id} />
                 </div>
               )}
             </div>
@@ -476,6 +497,18 @@ function SaveStatus({ state, onSave }: { state: AutosaveState; onSave: () => voi
       >
         <CloudOff className="h-3.5 w-3.5" /> Save failed, retry
       </button>
+    );
+  }
+  if (state === 'conflict') {
+    // Not a button: saving is paused until the user reloads, and clicking
+    // would send nothing. The banner under the top bar carries the action.
+    return (
+      <span
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#d93025] text-white"
+        title="This resume was changed in another tab. Use Reload latest to continue."
+      >
+        <CloudOff className="h-3.5 w-3.5" /> Not saved
+      </span>
     );
   }
   const view = {

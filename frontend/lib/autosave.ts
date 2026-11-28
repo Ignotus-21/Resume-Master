@@ -14,13 +14,19 @@
 // - Failures retry on a backoff ladder; when the ladder is exhausted the
 //   state parks at 'failed' (edits stay in memory) and any new edit or a
 //   manual flush() restarts with a fresh retry budget.
+// - A failure the caller marks as terminal (isTerminalError — in practice a
+//   409: the server copy changed underneath this tab) parks at 'conflict'
+//   instead. Retrying would re-send a save the server has already refused,
+//   so nothing is sent again — not on further edits, not on flush() — until
+//   the caller resolves it with markClean() (after reloading the document).
 
 export type AutosaveState =
   | 'saved'     // nothing to persist
   | 'pending'   // edits waiting out the debounce window
   | 'saving'    // save request in flight
   | 'retrying'  // last attempt failed; waiting out backoff or retrying
-  | 'failed';   // retry budget exhausted; edits kept, waiting for user action
+  | 'failed'    // retry budget exhausted; edits kept, waiting for user action
+  | 'conflict'; // server refused the save for good; no saves until markClean()
 
 export interface AutosaverOptions {
   /** Persist the caller's CURRENT state. Reject to trigger the retry ladder. */
@@ -31,6 +37,9 @@ export interface AutosaverOptions {
   maxRetries?: number;
   /** Backoff delay before retry N (1-based). Default 1s, 2s, 4s, 8s… capped at 15s. */
   backoffMs?: (retry: number) => number;
+  /** Return true for a save error that retrying cannot fix. The autosaver
+   * then parks at 'conflict' and sends nothing more until markClean(). */
+  isTerminalError?: (err: unknown) => boolean;
   onStateChange?: (state: AutosaveState) => void;
 }
 
@@ -39,10 +48,12 @@ export interface Autosaver {
   notifyChange(): void;
   /** Save now (manual Save, doc switch, blur). Resolves true once everything
    * known at call time is persisted; false if the immediate attempt failed
-   * (the retry ladder keeps running in the background). */
+   * (the retry ladder keeps running in the background) or the autosaver is
+   * parked at 'conflict' (nothing is sent). */
   flush(): Promise<boolean>;
   /** Mark the current state as persisted without saving — for flows that
-   * already wrote the document through their own request (eject/revert). */
+   * already wrote the document through their own request (eject/revert), or
+   * that replaced it with the server copy (reload after a conflict). */
   markClean(): void;
   getState(): AutosaveState;
   /** True when there are edits the server doesn't have yet. */
@@ -58,6 +69,7 @@ export function createAutosaver({
   debounceMs = 1500,
   maxRetries = 4,
   backoffMs = defaultBackoff,
+  isTerminalError,
   onStateChange,
 }: AutosaverOptions): Autosaver {
   let state: AutosaveState = 'saved';
@@ -113,8 +125,15 @@ export function createAutosaver({
         } else {
           setState('saved');
         }
-      } catch {
+      } catch (err) {
         if (disposed) return;
+        if (isTerminalError?.(err)) {
+          // The server will refuse this save every time. Stop here: no retry
+          // is scheduled, and notifyChange()/flush() send nothing while parked.
+          clearTimer();
+          setState('conflict');
+          return;
+        }
         retryCount += 1;
         if (retryCount > maxRetries) {
           setState('failed');
@@ -133,6 +152,9 @@ export function createAutosaver({
     notifyChange() {
       if (disposed) return;
       changeSeq += 1;
+      // Parked on a conflict: remember that there are unsaved edits (isDirty
+      // stays true) but schedule nothing — the save would be refused again.
+      if (state === 'conflict') return;
       // While a save is in flight, the completion handler reschedules; while
       // a retry backoff is pending, the scheduled attempt will pick up these
       // edits anyway (save reads latest state) — don't reset its pacing.
@@ -147,6 +169,7 @@ export function createAutosaver({
       const target = changeSeq;
       if (currentRun) await currentRun;
       if (savedSeq >= target) return true;
+      if (state === 'conflict') return false; // nothing is sent while parked
       clearTimer(); // cancel any debounce/backoff timer; we're saving now
       retryCount = 0; // manual save restarts the retry budget
       await runSave();

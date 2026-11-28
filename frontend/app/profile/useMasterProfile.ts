@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { apiFetch, apiJson, API_URL } from '@/lib/api';
 import { useToast } from '@/components/ui/Toast';
+import { useSubmitGuard } from '@/lib/useSubmitGuard';
 
 // Some sections may come back from the parser as plain strings; normalize
 // them to the object shape the editors expect.
@@ -42,6 +43,7 @@ const stripIds = (obj: any): any => {
 // ingestion, and the import-review merge flow.
 export function useMasterProfile() {
   const { showToast } = useToast();
+  const guard = useSubmitGuard();
   const [profile, setProfile] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [rawText, setRawText] = useState('');
@@ -139,16 +141,20 @@ export function useMasterProfile() {
   };
 
   const handleConfirmMerge = async (mergedData: any) => {
-    const normalized = normalizeData(mergedData);
-    setProfile(normalized);
-    setImportPreview(null);
-    // Force immediate save to ensure data persists before navigation
-    const saved = await saveProfileData(normalized);
-    if (saved) {
-      showToast('Import merged and saved successfully!', 'success');
-    } else {
-      showToast('Import merged, but saving failed. Your changes may not persist.', 'error');
-    }
+    // Guarded: the confirm button stays clickable until the modal unmounts,
+    // and a second click would save the merge twice.
+    await guard.run(async () => {
+      const normalized = normalizeData(mergedData);
+      setProfile(normalized);
+      setImportPreview(null);
+      // Force immediate save to ensure data persists before navigation
+      const saved = await saveProfileData(normalized);
+      if (saved) {
+        showToast('Import merged and saved successfully!', 'success');
+      } else {
+        showToast('Import merged, but saving failed. Your changes may not persist.', 'error');
+      }
+    }, 'confirm-merge');
   };
 
   return {

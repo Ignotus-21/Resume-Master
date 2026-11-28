@@ -12,6 +12,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { StatusBadgeClass } from '@/components/ui/Badge';
 import { ConfirmModal } from '@/components/ui/Modal';
 import { AnalyticsView } from '@/components/dashboard/AnalyticsView';
+import { useSubmitGuard } from '@/lib/useSubmitGuard';
 
 const STATUSES = ['Wishlist', 'Applied', 'Interviewing', 'Offer', 'Rejected'];
 const EMPTY_FORM = { company: '', role: '', jdText: '', jobUrl: '' };
@@ -32,6 +33,7 @@ export default function DashboardPage() {
 
 function DashboardPageInner() {
   const { showToast } = useToast();
+  const guard = useSubmitGuard();
   const searchParams = useSearchParams();
   const [jobs, setJobs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -79,46 +81,53 @@ function DashboardPageInner() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      if (editingId) {
-        await apiJson(`/api/jobs/${editingId}`, 'PUT', form);
-        showToast('Job updated', 'success');
-      } else {
-        await apiJson('/api/jobs', 'POST', form);
-        showToast('Job added', 'success');
+    // Guarded: a double click on Save Job used to create two jobs.
+    await guard.run(async () => {
+      try {
+        if (editingId) {
+          await apiJson(`/api/jobs/${editingId}`, 'PUT', form);
+          showToast('Job updated', 'success');
+        } else {
+          await apiJson('/api/jobs', 'POST', form);
+          showToast('Job added', 'success');
+        }
+        await fetchJobs();
+        closeForm();
+      } catch (error: any) {
+        showToast(error.message || 'Failed to save job', 'error');
       }
-      await fetchJobs();
-      closeForm();
-    } catch (error: any) {
-      showToast(error.message || 'Failed to save job', 'error');
-    }
+    }, 'form');
   };
 
   const updateStatus = async (job: any, status: string) => {
-    try {
-      const payload: Record<string, unknown> = { status };
-      // Auto-stamp the applied date the first time a job moves to "Applied".
-      if (status === 'Applied' && !job.dateApplied) {
-        payload.dateApplied = new Date().toISOString();
+    await guard.run(async () => {
+      try {
+        const payload: Record<string, unknown> = { status };
+        // Auto-stamp the applied date the first time a job moves to "Applied".
+        if (status === 'Applied' && !job.dateApplied) {
+          payload.dateApplied = new Date().toISOString();
+        }
+        await apiJson(`/api/jobs/${job._id}`, 'PUT', payload);
+        await fetchJobs();
+      } catch (error: any) {
+        showToast(error.message || 'Failed to update status', 'error');
       }
-      await apiJson(`/api/jobs/${job._id}`, 'PUT', payload);
-      await fetchJobs();
-    } catch (error: any) {
-      showToast(error.message || 'Failed to update status', 'error');
-    }
+    }, `status:${job._id}`);
   };
 
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   const deleteJob = async (id: string) => {
     setPendingDeleteId(null);
-    try {
-      await apiFetch(`/api/jobs/${id}`, { method: 'DELETE' });
-      await fetchJobs();
-      showToast('Job deleted', 'success');
-    } catch (error: any) {
-      showToast(error.message || 'Failed to delete job', 'error');
-    }
+    await guard.run(async () => {
+      try {
+        await apiFetch(`/api/jobs/${id}`, { method: 'DELETE' });
+        await fetchJobs();
+        showToast('Job deleted', 'success');
+      } catch (error: any) {
+        showToast(error.message || 'Failed to delete job', 'error');
+      }
+    }, `delete:${id}`);
   };
 
   const stats = useMemo(() => {
@@ -227,7 +236,7 @@ function DashboardPageInner() {
                     />
                   </div>
                 </div>
-                <Button type="submit" className="bg-[#1e8e3e] hover:bg-[#188038] text-white">
+                <Button type="submit" loading={guard.isBusy('form')} className="bg-[#1e8e3e] hover:bg-[#188038] text-white">
                   {editingId ? 'Save Changes' : 'Save Job'}
                 </Button>
               </form>
@@ -301,6 +310,7 @@ function DashboardPageInner() {
                       <select
                         value={job.status}
                         onChange={(e) => updateStatus(job, e.target.value)}
+                        disabled={guard.isBusy(`status:${job._id}`)}
                         className={`text-xs font-bold rounded-full px-3 py-1 border-0 cursor-pointer outline-none ${StatusBadgeClass(job.status)}`}
                       >
                         {STATUSES.map((s) => <option key={s} className="bg-white">{s}</option>)}

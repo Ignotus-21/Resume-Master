@@ -4,6 +4,7 @@ const Job = require('../models/Job');
 const { generateCoverLetter } = require('../services/geminiService');
 const { enforceGeminiQuota } = require('../utils/geminiGate');
 const { respondError } = require('../utils/aiError');
+const { capJobDescription, isJobDescriptionText } = require('../shared/limits');
 
 const ALLOWED_UPDATE_FIELDS = ['versionName', 'body', 'tone'];
 const pickAllowed = (body) => {
@@ -38,6 +39,9 @@ const generate = async (req, res) => {
     }
 
     if (!jobDescription) return res.status(400).json({ message: 'Job description is required' });
+    if (!isJobDescriptionText(jobDescription)) return res.status(400).json({ message: 'Job description must be text' });
+    // Capped after resolving, so a long saved job description is covered too.
+    jobDescription = capJobDescription(jobDescription);
 
     const quotaRejection = await enforceGeminiQuota(req);
     if (quotaRejection) return res.status(quotaRejection.status).json(quotaRejection.body);

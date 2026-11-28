@@ -6,6 +6,7 @@ const { compileLatex } = require('../services/latexService');
 const { render } = require('../services/latex/render');
 const compileCache = require('../services/compileCache');
 const { enforceGeminiQuota } = require('../utils/geminiGate');
+const { MAX_JD_TEXT_LENGTH, capJobDescription, isJobDescriptionText } = require('../shared/limits');
 const { validateDesign, TEMPLATE_IDS, DEFAULT_DESIGN, SECTION_KEYS } = require('../shared/resume');
 const { respondError } = require('../utils/aiError');
 
@@ -30,7 +31,6 @@ const withLatex = (resumeDoc) => {
 const safeTemplateId = (templateId) =>
   TEMPLATE_IDS.includes(templateId) ? templateId : 'sheets';
 
-const MAX_JD_TEXT_LENGTH = 20000;
 
 // MasterProfile document -> ResumeContent: user + every IR section, with
 // Mongo bookkeeping (_id/__v/timestamps) stripped so the stored content is a
@@ -101,9 +101,13 @@ const createResumeForJob = async (req, res) => {
 
     if (jobId) {
       const savedJob = await Job.findOne({ _id: jobId, owner: req.identity });
-      const jobDescription = savedJob
-        ? savedJob.jdText || savedJob.role + ' at ' + savedJob.company
-        : jdText;
+      // Capped after resolving: a saved job's description has no length
+      // limit of its own, and the check above only covers the request body.
+      const jobDescription = capJobDescription(
+        savedJob
+          ? savedJob.jdText || savedJob.role + ' at ' + savedJob.company
+          : jdText
+      );
       if (!jobDescription) return res.status(400).json({ message: 'Job Description is required' });
 
       const quotaRejection = await enforceGeminiQuota(req);
@@ -317,6 +321,8 @@ const getResumeFeedback = async (req, res) => {
     }
 
     if (!jobDescription) return res.status(400).json({ message: 'Job Description is required' });
+    if (!isJobDescriptionText(jobDescription)) return res.status(400).json({ message: 'Job description must be text' });
+    jobDescription = capJobDescription(jobDescription);
 
     const quotaRejection = await enforceGeminiQuota(req);
     if (quotaRejection) return res.status(quotaRejection.status).json(quotaRejection.body);
@@ -336,7 +342,7 @@ const compileResume = async (req, res) => {
   try {
     const started = Date.now();
     const result = await compileLatex(req.compileTex);
-    console.log(`[compile] cache miss hash=${req.compileHash.slice(0, 12)} success=${result.success} durationMs=${Date.now() - started}`);
+    console.log(`[compile] cache miss hash=${req.compileHash.slice(0, 12)} success=${result.success} durationMs=${Date.now() - started} queueWaitMs=${result.queueWaitMs ?? 0}`);
     if (result.success) {
       const payload = { pdf: result.pdf.toString('base64'), pages: result.pages };
       await compileCache.set(req.compileHash, payload);

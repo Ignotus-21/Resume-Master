@@ -8,7 +8,7 @@ const { execFileSync, execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const pdfParse = require('pdf-parse');
+const { PDFParse } = require('pdf-parse');
 const { render, TEMPLATES } = require('../services/latex/render');
 const tokens = require('../services/latex/tokens');
 const { DEFAULT_SECTION_TITLES, DEFAULT_DESIGN, validateDesign } = require('../shared/resume');
@@ -93,19 +93,24 @@ const compile = (tex) => new Promise((resolve, reject) => {
 // items sharing a (rounded) y are one visual line.
 const pageBottomLines = async (pdfBuffer) => {
   const pages = [];
-  await pdfParse(pdfBuffer, {
-    pagerender: (pageData) => pageData.getTextContent().then((tc) => {
+  const parser = new PDFParse({ data: pdfBuffer });
+  try {
+    const doc = await parser.load();
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const tc = await page.getTextContent();
       const byY = new Map();
       for (const item of tc.items) {
-        if (!item.str.trim()) continue;
+        if (!item.str || !item.str.trim()) continue;
         const y = Math.round(item.transform[5]);
         byY.set(y, (byY.get(y) || '') + item.str);
       }
       const ys = [...byY.keys()].sort((a, b) => a - b);
       pages.push(ys.length ? byY.get(ys[0]).trim() : '');
-      return '';
-    }),
-  });
+    }
+  } finally {
+    await parser.destroy();
+  }
   return pages;
 };
 

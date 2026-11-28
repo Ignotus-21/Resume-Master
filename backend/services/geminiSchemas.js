@@ -1,5 +1,5 @@
 // Response schemas for every structured Gemini call, in the SDK's
-// OpenAPI-subset Schema format (see `Schema` in @google/generative-ai).
+// OpenAPI-subset Schema format (see `Schema` in @google/genai).
 //
 // Each GEMINI_CALLS entry is the single source of truth for that call's
 // output shape: the same `schema` object is sent to Gemini as
@@ -11,7 +11,7 @@
 // Only fields in this SDK version's typed Schema surface are used here
 // (type, description, nullable, enum, format, items, minItems, maxItems,
 // properties, required) — anything richer belongs in `check`.
-const { SchemaType } = require('@google/generative-ai');
+const { Type: SchemaType } = require('@google/genai');
 const { AiError } = require('../utils/aiError');
 const { SECTION_KEYS } = require('../shared/resume');
 
@@ -239,7 +239,7 @@ const walk = (value, schema, path, errors) => {
   if (errors.length >= 20) return; // a garbage payload doesn't need 400 errors
   if (value === null || value === undefined) {
     if (!(schema.nullable && value === null)) {
-      errors.push(`${path}: expected ${schema.type}, got ${describeValue(value)}`);
+      errors.push(`${path}: expected ${String(schema.type).toLowerCase()}, got ${describeValue(value)}`);
     }
     return;
   }

@@ -14,9 +14,13 @@ export default function QuotaModal() {
 
   useEffect(() => {
     const handleQuotaExceeded = (e: any) => {
-      if (e.detail?.resetAt) {
-        setResetTime(new Date(e.detail.resetAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      }
+      // No reset time when Google itself rate-limits the shared key; clear
+      // any time left over from an earlier allowance pop-up.
+      setResetTime(
+        e.detail?.resetAt
+          ? new Date(e.detail.resetAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : null
+      );
       setIsOpen(true);
     };
 

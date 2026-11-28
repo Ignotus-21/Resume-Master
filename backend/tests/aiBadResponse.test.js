@@ -5,27 +5,27 @@
 // geminiService, and validation are all real.
 const request = require('supertest');
 
-jest.mock('@google/generative-ai', () => {
+jest.mock('@google/genai', () => {
   const generateContent = jest.fn();
   return {
     __generateContent: generateContent,
-    GoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-      getGenerativeModel: jest.fn(() => ({ generateContent })),
+    GoogleGenAI: jest.fn().mockImplementation(() => ({
+      models: { generateContent },
     })),
-    SchemaType: {
-      STRING: 'string',
-      NUMBER: 'number',
-      INTEGER: 'integer',
-      BOOLEAN: 'boolean',
-      ARRAY: 'array',
-      OBJECT: 'object',
+    Type: {
+      STRING: 'STRING',
+      NUMBER: 'NUMBER',
+      INTEGER: 'INTEGER',
+      BOOLEAN: 'BOOLEAN',
+      ARRAY: 'ARRAY',
+      OBJECT: 'OBJECT',
     },
   };
 });
 jest.mock('../models/ApiUsage');
 jest.mock('../models/AppConfig');
 
-const { __generateContent } = require('@google/generative-ai');
+const { __generateContent } = require('@google/genai');
 const ApiUsage = require('../models/ApiUsage');
 const AppConfig = require('../models/AppConfig');
 const { RESERVE_ESTIMATE } = require('../services/quotaService');
@@ -46,7 +46,7 @@ describe('malformed Gemini output surfaces as a clean error, not a 500', () => {
 
   it('returns 502 AI_BAD_RESPONSE with a user-facing message on a schema violation', async () => {
     __generateContent.mockResolvedValue({
-      response: { text: () => JSON.stringify({ rewrites: 'not-an-array' }) },
+      text: JSON.stringify({ rewrites: 'not-an-array' }),
     });
 
     const res = await request(app).post('/api/ai/rewrite-bullet').send({ bullet: 'Did stuff' });
@@ -59,7 +59,7 @@ describe('malformed Gemini output surfaces as a clean error, not a 500', () => {
 
   it('refunds the quota reservation on the bad-response branch', async () => {
     __generateContent.mockResolvedValue({
-      response: { text: () => JSON.stringify({ rewrites: 'not-an-array' }) },
+      text: JSON.stringify({ rewrites: 'not-an-array' }),
     });
 
     await request(app).post('/api/ai/rewrite-bullet').send({ bullet: 'Did stuff' });
@@ -85,7 +85,7 @@ describe('malformed Gemini output surfaces as a clean error, not a 500', () => {
 
   it('still returns the parsed result when the response honors the schema', async () => {
     __generateContent.mockResolvedValue({
-      response: { text: () => JSON.stringify({ rewrites: ['a', 'b', 'c'] }) },
+      text: JSON.stringify({ rewrites: ['a', 'b', 'c'] }),
     });
 
     const res = await request(app).post('/api/ai/rewrite-bullet').send({ bullet: 'Did stuff' });

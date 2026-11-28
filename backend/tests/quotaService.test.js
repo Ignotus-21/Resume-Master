@@ -163,8 +163,9 @@ describe('trackUsage reservation true-up across multiple calls in one request', 
   jest.mock('../models/TokenUsage');
   const TokenUsage = require('../models/TokenUsage');
 
+  // The object @google/genai's generateContent resolves to.
   const geminiResult = (input, output) => ({
-    response: Promise.resolve({ usageMetadata: { promptTokenCount: input, candidatesTokenCount: output } }),
+    usageMetadata: { promptTokenCount: input, candidatesTokenCount: output },
   });
 
   beforeEach(() => {

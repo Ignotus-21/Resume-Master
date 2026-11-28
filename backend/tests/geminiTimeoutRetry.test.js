@@ -32,8 +32,8 @@ const errorHttpResponse = (status, statusText, message) => new Response(
   { status, statusText, headers: { 'Content-Type': 'application/json' } }
 );
 
-// A fetch that never resolves on its own — it only rejects when the SDK's
-// timeout fires its AbortSignal, mimicking a wedged upstream connection.
+// A fetch that never resolves on its own — it only rejects when our overall
+// deadline fires the AbortSignal handed to the SDK, mimicking a wedged upstream connection.
 const hangingFetch = () => jest.fn((url, opts) => new Promise((resolve, reject) => {
   if (opts && opts.signal) {
     opts.signal.addEventListener('abort', () => {
@@ -80,8 +80,8 @@ describe('Gemini timeout + retry', () => {
     expect(elapsed).toBeGreaterThanOrEqual(250);
     expect(elapsed).toBeLessThan(1200);
     expect(global.fetch).toHaveBeenCalledTimes(1);
-    // The SDK wraps AbortError in GoogleGenerativeAIAbortError (whose name is
-    // 'Error'); verify our logger still recognizes it as a timeout.
+    // The SDK surfaces the abort as an error named 'AbortError'; verify our
+    // logger recognizes it as a timeout.
     expect(console.error).toHaveBeenCalledWith(
       expect.stringMatching(/timed out after 300ms/),
       expect.anything()

@@ -2,27 +2,27 @@
 // failure. These lines are the baseline that later latency and token work is
 // measured against, so their shape is pinned here. The SDK is mocked at its
 // boundary; geminiService's real code runs.
-jest.mock('@google/generative-ai', () => {
+jest.mock('@google/genai', () => {
   const generateContent = jest.fn();
   return {
     __generateContent: generateContent,
-    GoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-      getGenerativeModel: jest.fn(() => ({ generateContent })),
+    GoogleGenAI: jest.fn().mockImplementation(() => ({
+      models: { generateContent },
     })),
-    SchemaType: {
-      STRING: 'string',
-      NUMBER: 'number',
-      INTEGER: 'integer',
-      BOOLEAN: 'boolean',
-      ARRAY: 'array',
-      OBJECT: 'object',
+    Type: {
+      STRING: 'STRING',
+      NUMBER: 'NUMBER',
+      INTEGER: 'INTEGER',
+      BOOLEAN: 'BOOLEAN',
+      ARRAY: 'ARRAY',
+      OBJECT: 'OBJECT',
     },
   };
 });
 jest.mock('../utils/trackUsage', () => ({ trackUsage: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../services/quotaService', () => ({ refundReservation: jest.fn().mockResolvedValue(undefined) }));
 
-const { __generateContent } = require('@google/generative-ai');
+const { __generateContent } = require('@google/genai');
 const { trackUsage } = require('../utils/trackUsage');
 const gemini = require('../services/geminiService');
 
@@ -30,10 +30,8 @@ const VALID = { rewrites: ['tighter', 'metric-driven', 'impact-focused'] };
 
 const respond = (payload, usageMetadata) => {
   __generateContent.mockResolvedValue({
-    response: {
-      text: () => JSON.stringify(payload),
-      ...(usageMetadata ? { usageMetadata } : {}),
-    },
+    text: JSON.stringify(payload),
+    ...(usageMetadata ? { usageMetadata } : {}),
   });
 };
 

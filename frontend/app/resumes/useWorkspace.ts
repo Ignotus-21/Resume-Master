@@ -51,6 +51,10 @@ export function useWorkspace(preSelectedJobId: string | null) {
   const [compileLog, setCompileLog] = useState<string | null>(null);
   const [isCompiling, setIsCompiling] = useState(false);
   const [autoCompile, setAutoCompileState] = useState(true);
+  const autoCompileRef = useRef(true);
+  useEffect(() => {
+    autoCompileRef.current = autoCompile;
+  });
 
 
 
@@ -161,6 +165,9 @@ export function useWorkspace(preSelectedJobId: string | null) {
 
   // --- compile --------------------------------------------------------------
 
+  // Bumped whenever the open document's content is replaced from the server.
+  const compileEpochRef = useRef(0);
+
   // One request for one document. The reply is applied only if that document
   // is still the open one, so a compile that outlives a document switch can
   // never paint the previous resume's PDF into the new one's preview.
@@ -172,7 +179,11 @@ export function useWorkspace(preSelectedJobId: string | null) {
     if (d.mode === 'latex' && !d.latexSource) return;
     if (d.mode !== 'latex' && !d.content) return;
 
-    const stillOpen = () => docRef.current?._id === d._id;
+    // Applied only if this is still the open document AND nothing has
+    // replaced its content wholesale since the request was sent (a "Reload
+    // latest" keeps the id but discards the content this PDF was built from).
+    const epoch = compileEpochRef.current;
+    const stillOpen = () => docRef.current?._id === d._id && compileEpochRef.current === epoch;
     try {
       const data = await apiFetch('/api/resumes/compile', {
         method: 'POST',
@@ -249,6 +260,15 @@ export function useWorkspace(preSelectedJobId: string | null) {
     // (see isTerminalError below) and parks at 'conflict'; the workspace then
     // shows a banner with a "Reload latest" action in place of a toast.
     const updated: ResumeDocument = await apiJson(`/api/resumes/${d._id}`, 'PUT', payload);
+    // The next save must send THIS updatedAt as its baseUpdatedAt. docRef is
+    // only refreshed after React renders, and a follow-up save (an edit made
+    // while this request was in flight, flushed as soon as it returns) can run
+    // before that render. It would then send the previous timestamp, get a
+    // 409 for this tab's own write, and park the editor on a false "changed in
+    // another tab" conflict. So the ref is updated here, synchronously.
+    if (docRef.current && docRef.current._id === updated._id) {
+      docRef.current = { ...docRef.current, updatedAt: updated.updatedAt };
+    }
     // Merge only server-authoritative fields. Replacing the whole doc would
     // clobber keystrokes typed while this request was in flight; those edits
     // stay local and the autosaver persists them on its next pass.
@@ -325,12 +345,28 @@ export function useWorkspace(preSelectedJobId: string | null) {
   const reloadLatest = useCallback(async () => {
     await runGuarded(async () => {
       const d = docRef.current;
-      if (!d) return;
+      // The editing session this reload belongs to. Each open document has its
+      // own autosaver, so a different one means the user left this session
+      // (even if they came back to the same resume, which has the same id).
+      const session = autosaveRef.current;
+      if (!d || !session) return;
       try {
         const full: ResumeDocument = await apiFetch(`/api/resumes/${d._id}`);
-        if (docRef.current?._id !== full._id) return; // switched away meanwhile
+        // Switched away meanwhile, or switched away and back: the reply
+        // belongs to the old session and must not overwrite the new one's
+        // edits or mark them saved.
+        if (autosaveRef.current !== session || docRef.current?._id !== full._id) return;
         if (!full.design) full.design = { ...DEFAULT_DESIGN };
-        autosaveRef.current?.markClean();
+        session.markClean();
+        // The preview, page count and compile messages were built from the
+        // copy being discarded; a compile still in flight is for it too.
+        compileEpochRef.current += 1;
+        setPdfData(null);
+        setPages(null);
+        setCompileErrors([]);
+        setCompileLog(null);
+        // Synchronously, so a compile started below reads the server copy.
+        docRef.current = full;
         setDoc(full);
         setTex(full.mode === 'latex' ? (full.latexSource || full.latex || '') : (full.latex || ''));
         setResumes((prev) =>
@@ -338,12 +374,15 @@ export function useWorkspace(preSelectedJobId: string | null) {
             r._id === full._id ? { ...r, versionName: full.versionName, updatedAt: full.updatedAt } : r
           )
         );
+        // With auto-compile on, rebuild the preview now. With it off, the
+        // preview stays empty until the user presses Recompile.
+        if (autoCompileRef.current) compile();
       } catch (error) {
         showToast(error instanceof Error && error.message ? error.message : 'Failed to reload the latest version', 'error');
       }
     }, 'reload');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runGuarded]);
+  }, [runGuarded, compile]);
 
   const eject = useCallback(async () => {
     if (!doc) return;

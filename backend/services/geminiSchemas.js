@@ -154,12 +154,14 @@ const checkResumeContent = (content) => {
 
 const GEMINI_CALLS = {
   resumeContent: {
+    thinking: 'heavy',
     schema: RESUME_CONTENT_SCHEMA,
     check: checkResumeContent,
   },
   // Paste-a-JD fast path: one call both tailors the resume AND names the job,
   // so the backend can create the Job record without a second round-trip.
   resumeContentWithJobMeta: {
+    thinking: 'heavy',
     schema: obj({
       job: obj({
         role: str('Job title from the job description, e.g. "Senior Backend Engineer"'),
@@ -172,6 +174,7 @@ const GEMINI_CALLS = {
       (nonEmpty(d.job.role) ? null : 'job.role must be a non-empty string'),
   },
   rewriteBullet: {
+    thinking: 'micro',
     schema: obj({
       rewrites: arr(str(), {
         minItems: 3,
@@ -182,18 +185,22 @@ const GEMINI_CALLS = {
     check: (d) => allNonEmpty(d.rewrites, 'rewrites'),
   },
   suggestTitles: {
+    thinking: 'micro',
     schema: obj({ titles: arr(str(), { minItems: 3, maxItems: 5 }) }),
     check: (d) => allNonEmpty(d.titles, 'titles'),
   },
   coachQuestion: {
+    thinking: 'micro',
     schema: obj({ question: str('One short follow-up question') }),
     check: (d) => (nonEmpty(d.question) ? null : 'question must be a non-empty string'),
   },
   coachBullet: {
+    thinking: 'micro',
     schema: obj({ bullet: str('One strong STAR-style resume bullet') }),
     check: (d) => (nonEmpty(d.bullet) ? null : 'bullet must be a non-empty string'),
   },
   recommendations: {
+    thinking: 'heavy',
     schema: obj({
       matchScore: num('Overall match score from 0 to 100'),
       missingSkills: arr(str()),
@@ -204,6 +211,7 @@ const GEMINI_CALLS = {
     check: (d) => inRange(d.matchScore, 0, 100, 'matchScore'),
   },
   interviewQuestions: {
+    thinking: 'heavy',
     schema: obj({
       questions: arr(str(), {
         minItems: 6,
@@ -214,6 +222,7 @@ const GEMINI_CALLS = {
     check: (d) => allNonEmpty(d.questions, 'questions'),
   },
   interviewEvaluation: {
+    thinking: 'heavy',
     schema: obj({
       score: num('Answer score from 0 to 100'),
       feedback: str('2-4 sentences of feedback'),
@@ -223,12 +232,24 @@ const GEMINI_CALLS = {
       (nonEmpty(d.feedback) ? null : 'feedback must be a non-empty string'),
   },
   coverLetter: {
+    thinking: 'heavy',
     schema: obj({
       body: str('The complete cover letter as plain text, paragraphs separated by blank lines'),
     }),
     check: (d) => (nonEmpty(d.body) ? null : 'body must be a non-empty string'),
   },
 };
+
+// Every call names how much model "thinking" it gets: 'micro' for short
+// rewrites, 'heavy' for parsing, tailoring and analysis. geminiService maps
+// the name to the thinkingConfig it sends. A call without one fails here at
+// load, not mid-request.
+const THINKING_LEVELS = ['micro', 'heavy'];
+for (const [name, call] of Object.entries(GEMINI_CALLS)) {
+  if (!THINKING_LEVELS.includes(call.thinking)) {
+    throw new Error(`GEMINI_CALLS.${name} must set thinking to one of: ${THINKING_LEVELS.join(', ')}`);
+  }
+}
 
 // --- Validation ---------------------------------------------------------------
 
@@ -331,4 +352,4 @@ const parseAndValidate = (text, { schema, check }, label) => {
   return data;
 };
 
-module.exports = { GEMINI_CALLS, parseAndValidate };
+module.exports = { THINKING_LEVELS, GEMINI_CALLS, parseAndValidate };

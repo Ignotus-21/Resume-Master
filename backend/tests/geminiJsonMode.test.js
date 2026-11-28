@@ -169,8 +169,6 @@ describe('every Gemini call requests structured JSON output', () => {
         }),
       })
     );
-    // No thinking option is set by the SDK swap.
-    expect(__generateContent.mock.calls[0][0].config).not.toHaveProperty('thinkingConfig');
     expect(__generateContent.mock.calls[0]).toHaveLength(1);
   });
 

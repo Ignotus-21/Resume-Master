@@ -1,23 +1,30 @@
 const { trackUsage } = require('../utils/trackUsage');
 const { refundReservation } = require('./quotaService');
-const { GoogleGenerativeAI } = require("@google/generative-ai");
+const { GoogleGenerativeAI, GoogleGenerativeAIAbortError } = require("@google/generative-ai");
 const { AiError } = require('../utils/aiError');
 const { GEMINI_CALLS, parseAndValidate } = require('./geminiSchemas');
 
 const MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
-// Per-attempt cap on how long a single Gemini request may run. emailService
-// and turnstileService already bound their upstream calls this way; without
-// it a wedged Gemini request held the client's HTTP response open until the
-// client gave up (HTTP 499). Structured JSON resume parsing/tailoring on
-// thinking-enabled Flash models routinely takes 30-60s, so default to 90s
-// (still within Vercel's rewrite proxy timeout). The SDK turns this into an
-// AbortController deadline on its fetch.
+// Overall deadline across both the initial attempt and any retry + backoff.
+// emailService and turnstileService already bound their upstream calls this
+// way; without it a wedged Gemini request held the client's HTTP response open
+// until the client gave up (HTTP 499). Structured JSON resume parsing and
+// tailoring on thinking-enabled Flash models routinely take 30-60s, so default
+// to 90s — enough headroom for a single attempt while keeping even a retried
+// sequence inside Vercel's external rewrite proxy timeout. The SDK turns each
+// attempt's remaining budget into an AbortController deadline on its fetch.
 const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 90000;
 const GEMINI_RETRY_BACKOFF_MS = Number(process.env.GEMINI_RETRY_BACKOFF_MS) || 1000;
 const GEMINI_REQUEST_OPTIONS = { timeout: GEMINI_TIMEOUT_MS };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isAbortError = (error) => Boolean(error) && (
+  (typeof GoogleGenerativeAIAbortError === 'function' && error instanceof GoogleGenerativeAIAbortError) ||
+  error.name === 'AbortError' ||
+  error.name === 'GoogleGenerativeAIAbortError'
+);
 
 // Retry only failures a second attempt can plausibly fix: Google-side 503
 // ("high demand... usually temporary") and network-level failures (fetch
@@ -25,10 +32,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 //  - other HTTP statuses (400/safety/etc.) fail identically on retry and
 //    would just burn quota;
 //  - our own timeout abort — an attempt that already ran GEMINI_TIMEOUT_MS
-//    is unlikely to finish in another, and retrying it would double the
-//    worst-case wait the timeout exists to bound.
+//    is unlikely to finish in another, and retrying it would exceed the
+//    overall deadline.
 const isRetryableGeminiError = (error) => {
-  if (!error) return false;
+  if (!error || isAbortError(error)) return false;
   // GoogleGenerativeAIFetchError carries the upstream HTTP status.
   if (typeof error.status === 'number') return error.status === 503;
   const text = [
@@ -41,12 +48,17 @@ const isRetryableGeminiError = (error) => {
 };
 
 const callGeminiWithRetry = async (attempt) => {
+  const deadline = Date.now() + GEMINI_TIMEOUT_MS;
+  const remaining = () => Math.max(0, deadline - Date.now());
   try {
-    return await attempt();
+    return await attempt({ timeout: remaining() });
   } catch (error) {
     if (!isRetryableGeminiError(error)) throw error;
+    if (remaining() <= GEMINI_RETRY_BACKOFF_MS) throw error;
     await sleep(GEMINI_RETRY_BACKOFF_MS);
-    return attempt();
+    const retryTimeout = remaining();
+    if (retryTimeout <= 0) throw error;
+    return attempt({ timeout: retryTimeout });
   }
 };
 
@@ -77,19 +89,19 @@ const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
   const model = getModel(apiKey);
   let tracked = false;
   try {
-    const result = await callGeminiWithRetry(() => model.generateContent({
+    const result = await callGeminiWithRetry((requestOptions) => model.generateContent({
       contents: [{ role: 'user', parts }],
       generationConfig: {
         responseMimeType: 'application/json',
         responseSchema: call.schema,
       },
-    }, GEMINI_REQUEST_OPTIONS));
+    }, requestOptions));
     const response = await result.response;
     const data = parseAndValidate(response.text(), call, label);
     if (req) { await trackUsage(req, service, result); tracked = true; }
     return data;
   } catch (error) {
-    if (error && error.name === 'AbortError') {
+    if (isAbortError(error)) {
       console.error(`Gemini ${label} timed out after ${GEMINI_TIMEOUT_MS}ms (model=${MODEL_NAME}):`, error);
     } else {
       console.error(`Gemini ${label} error (model=${MODEL_NAME}):`, error.detail || error);

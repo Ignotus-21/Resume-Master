@@ -1,6 +1,6 @@
 const { trackUsage } = require('../utils/trackUsage');
 const { refundReservation } = require('./quotaService');
-const { GoogleGenerativeAI, GoogleGenerativeAIAbortError } = require("@google/generative-ai");
+const { GoogleGenAI } = require("@google/genai");
 const { AiError } = require('../utils/aiError');
 const { GEMINI_CALLS, parseAndValidate } = require('./geminiSchemas');
 
@@ -12,18 +12,18 @@ const MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 // until the client gave up (HTTP 499). Structured JSON resume parsing and
 // tailoring on thinking-enabled Flash models routinely take 30-60s, so default
 // to 90s — enough headroom for a single attempt while keeping even a retried
-// sequence inside Vercel's external rewrite proxy timeout. The SDK turns each
-// attempt's remaining budget into an AbortController deadline on its fetch.
+// sequence inside Vercel's external rewrite proxy timeout. One AbortSignal
+// carries that deadline into every attempt (see callGeminiWithRetry).
 const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 90000;
 const GEMINI_RETRY_BACKOFF_MS = Number(process.env.GEMINI_RETRY_BACKOFF_MS) || 1000;
-const GEMINI_REQUEST_OPTIONS = { timeout: GEMINI_TIMEOUT_MS };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Our own deadline firing. @google/genai surfaces an aborted request as a
+// DOMException named 'AbortError' (observed live); a signal aborted with a
+// timeout reason can also surface as 'TimeoutError'.
 const isAbortError = (error) => Boolean(error) && (
-  (typeof GoogleGenerativeAIAbortError === 'function' && error instanceof GoogleGenerativeAIAbortError) ||
-  error.name === 'AbortError' ||
-  error.name === 'GoogleGenerativeAIAbortError'
+  error.name === 'AbortError' || error.name === 'TimeoutError'
 );
 
 // Retry only failures a second attempt can plausibly fix: Google-side 503
@@ -36,7 +36,7 @@ const isAbortError = (error) => Boolean(error) && (
 //    overall deadline.
 const isRetryableGeminiError = (error) => {
   if (!error || isAbortError(error)) return false;
-  // GoogleGenerativeAIFetchError carries the upstream HTTP status.
+  // The SDK's ApiError carries the upstream HTTP status.
   if (typeof error.status === 'number') return error.status === 503;
   const text = [
     error.message,
@@ -47,30 +47,72 @@ const isRetryableGeminiError = (error) => {
   return /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|socket hang up|network/i.test(text);
 };
 
+// Runs `attempt(signal)` with one overall deadline of GEMINI_TIMEOUT_MS that
+// covers the first attempt, the backoff wait and the single retry. The signal
+// aborts when the deadline passes; the attempt must hand it to the SDK. The
+// retry is skipped when the time left is no more than the backoff.
 const callGeminiWithRetry = async (attempt) => {
   const deadline = Date.now() + GEMINI_TIMEOUT_MS;
   const remaining = () => Math.max(0, deadline - Date.now());
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
   try {
-    return await attempt({ timeout: remaining() });
-  } catch (error) {
-    if (!isRetryableGeminiError(error)) throw error;
-    if (remaining() <= GEMINI_RETRY_BACKOFF_MS) throw error;
-    await sleep(GEMINI_RETRY_BACKOFF_MS);
-    const retryTimeout = remaining();
-    if (retryTimeout <= 0) throw error;
-    return attempt({ timeout: retryTimeout });
+    try {
+      return await attempt(controller.signal);
+    } catch (error) {
+      if (!isRetryableGeminiError(error)) throw error;
+      if (remaining() <= GEMINI_RETRY_BACKOFF_MS) throw error;
+      await sleep(GEMINI_RETRY_BACKOFF_MS);
+      if (remaining() <= 0 || controller.signal.aborted) throw error;
+      return await attempt(controller.signal);
+    }
+  } finally {
+    clearTimeout(timer);
   }
 };
 
+// The shared-key client is reused; a user's own key gets its own client.
 let defaultClient = null;
-const getModel = (apiKey) => {
-  if (apiKey) {
-    return new GoogleGenerativeAI(apiKey).getGenerativeModel({ model: MODEL_NAME });
+const getClient = (apiKey) => {
+  if (apiKey) return new GoogleGenAI({ apiKey });
+  if (!defaultClient) defaultClient = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  return defaultClient;
+};
+
+const UNAVAILABLE_MESSAGE = 'The AI service is currently unavailable. Please try again shortly.';
+
+// Google rejecting the key itself. Observed live with an invalid key:
+// ApiError { status: 400 } whose message is the JSON error body containing
+// reason "API_KEY_INVALID" ("API key not valid. Please pass a valid API key.").
+// 401/403 cover a revoked key or one whose project cannot use the API.
+const isKeyRejectedError = (error) => {
+  if (!error || typeof error.status !== 'number') return false;
+  if (error.status === 401 || error.status === 403) return true;
+  return error.status === 400 && /API_KEY_INVALID|API key not valid/i.test(String(error.message));
+};
+
+// Turns whatever the call threw into the AiError the controllers send.
+//  - user's own key rejected  -> 400 BYOK_KEY_REJECTED (the user can fix it)
+//  - Google rate-limits the shared key -> 429 QUOTA_EXCEEDED, the code the
+//    frontend already turns into the quota pop-up
+//  - anything else -> 502 AI_UNAVAILABLE, as before
+const toAiError = (error, { byok }) => {
+  if (error instanceof AiError) return error;
+  if (byok && isKeyRejectedError(error)) {
+    return new AiError('Your Gemini API key was rejected. Update it in Settings.', {
+      code: 'BYOK_KEY_REJECTED',
+      status: 400,
+      cause: error,
+    });
   }
-  if (!defaultClient) {
-    defaultClient = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+  if (!byok && error && error.status === 429) {
+    return new AiError('The shared AI quota is used up for now. Try again later, or add your own Gemini API key in Settings.', {
+      code: 'QUOTA_EXCEEDED',
+      status: 429,
+      cause: error,
+    });
   }
-  return defaultClient.getGenerativeModel({ model: MODEL_NAME });
+  return new AiError(UNAVAILABLE_MESSAGE, { code: 'AI_UNAVAILABLE', cause: error });
 };
 
 // Every Gemini call goes through here. Structured output (responseMimeType +
@@ -101,23 +143,36 @@ const logGeminiCall = ({ label, service, ok, durationMs, usage, byok }) => {
 };
 
 const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
-  const model = getModel(apiKey);
+  const ai = getClient(apiKey);
   let tracked = false;
   const started = Date.now();
   let usage = null;
   let ok = false;
   try {
-    const result = await callGeminiWithRetry((requestOptions) => model.generateContent({
+    const response = await callGeminiWithRetry((signal) => ai.models.generateContent({
+      model: MODEL_NAME,
       contents: [{ role: 'user', parts }],
-      generationConfig: {
+      config: {
         responseMimeType: 'application/json',
         responseSchema: call.schema,
+        abortSignal: signal,
       },
-    }, requestOptions));
-    const response = await result.response;
+    }));
     usage = response.usageMetadata || null;
-    const data = parseAndValidate(response.text(), call, label);
-    if (req) { await trackUsage(req, service, result); tracked = true; }
+    // `text` is a plain string getter in this SDK. It is undefined when the
+    // reply has no text part (safety block, or the output limit hit before
+    // any text): nothing usable came back, so this is "unavailable", not a
+    // malformed payload.
+    const text = response.text;
+    if (typeof text !== 'string' || !text.trim()) {
+      const finishReason = response.candidates && response.candidates[0] && response.candidates[0].finishReason;
+      throw new AiError(UNAVAILABLE_MESSAGE, {
+        code: 'AI_UNAVAILABLE',
+        detail: `empty response (finishReason=${finishReason || 'unknown'})`,
+      });
+    }
+    const data = parseAndValidate(text, call, label);
+    if (req) { await trackUsage(req, service, response); tracked = true; }
     ok = true;
     return data;
   } catch (error) {
@@ -127,11 +182,7 @@ const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
       console.error(`Gemini ${label} error (model=${MODEL_NAME}):`, error.detail || error);
     }
     if (req && !tracked) await refundReservation(req).catch(() => {});
-    if (error instanceof AiError) throw error;
-    throw new AiError('The AI service is currently unavailable. Please try again shortly.', {
-      code: 'AI_UNAVAILABLE',
-      cause: error,
-    });
+    throw toAiError(error, { byok: Boolean(apiKey) });
   } finally {
     logGeminiCall({ label, service, ok, durationMs: Date.now() - started, usage, byok: apiKey });
   }
@@ -422,7 +473,6 @@ const evaluateInterviewAnswer = async (question, answer, jobDescription, apiKey,
 };
 
 module.exports = {
-  GEMINI_REQUEST_OPTIONS,
   callGeminiWithRetry,
   parseResumeData,
   tailorResume,

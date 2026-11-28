@@ -3,7 +3,7 @@ const User = require('../models/User');
 const ApiUsage = require('../models/ApiUsage');
 const { RESERVE_ESTIMATE } = require('../services/quotaService');
 
-const trackUsage = async (req, service, responseResult) => {
+const trackUsage = async (req, service, response) => {
   try {
     // By the time trackUsage runs, model.generateContent() already
     // succeeded and the caller is about to deliver real content — refunding
@@ -11,11 +11,8 @@ const trackUsage = async (req, service, responseResult) => {
     // would make that response effectively free. Only the caller's own
     // catch block (guarded by its `tracked` flag) should ever refund, since
     // that's the one place that can prove no content was produced at all.
-    if (!responseResult || !responseResult.response) return;
-    // response is a promise in this SDK (every caller does `await result.response`
-    // before using it) — reading .usageMetadata off it directly always returned
-    // undefined, silently no-op'ing every call to this function.
-    const response = await responseResult.response;
+    // `response` is the object @google/genai's generateContent resolves to;
+    // usageMetadata sits directly on it.
     if (!response || !response.usageMetadata) return;
 
     const inputTokens = response.usageMetadata.promptTokenCount || 0;

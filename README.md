@@ -54,7 +54,7 @@ up migrates their guest-owned data onto the new account.
 | Backend | Node.js, Express |
 | Database | MongoDB (Mongoose) |
 | PDF rendering | [Tectonic](https://tectonic-typesetting.github.io/) (self-contained LaTeX engine), invoked from `backend/services/latexService.js` |
-| AI | Google Gemini (`@google/generative-ai`), JSON-schema-constrained responses |
+| AI | Google Gemini (`@google/genai`), JSON-schema-constrained responses |
 | Rate limiting / compile cache | In-memory by default; Redis (`ioredis` + `rate-limit-redis`) when `REDIS_URL` is set, shared across both |
 
 A resume document is `{ content, design, templateId, mode }`; LaTeX is

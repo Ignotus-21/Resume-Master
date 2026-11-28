@@ -3,27 +3,27 @@
 // it. The Gemini client is mocked at the SDK boundary — geminiService's real
 // prompt-building, parsing, and validation all run.
 
-jest.mock('@google/generative-ai', () => {
+jest.mock('@google/genai', () => {
   const generateContent = jest.fn();
   return {
     __generateContent: generateContent,
-    GoogleGenerativeAI: jest.fn().mockImplementation(() => ({
-      getGenerativeModel: jest.fn(() => ({ generateContent })),
+    GoogleGenAI: jest.fn().mockImplementation(() => ({
+      models: { generateContent },
     })),
-    SchemaType: {
-      STRING: 'string',
-      NUMBER: 'number',
-      INTEGER: 'integer',
-      BOOLEAN: 'boolean',
-      ARRAY: 'array',
-      OBJECT: 'object',
+    Type: {
+      STRING: 'STRING',
+      NUMBER: 'NUMBER',
+      INTEGER: 'INTEGER',
+      BOOLEAN: 'BOOLEAN',
+      ARRAY: 'ARRAY',
+      OBJECT: 'OBJECT',
     },
   };
 });
 jest.mock('../utils/trackUsage', () => ({ trackUsage: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../services/quotaService', () => ({ refundReservation: jest.fn().mockResolvedValue(undefined) }));
 
-const { __generateContent } = require('@google/generative-ai');
+const { __generateContent } = require('@google/genai');
 const { trackUsage } = require('../utils/trackUsage');
 const { refundReservation } = require('../services/quotaService');
 const { AiError } = require('../utils/aiError');
@@ -31,7 +31,8 @@ const gemini = require('../services/geminiService');
 
 const respondWith = (payload) => {
   __generateContent.mockResolvedValue({
-    response: { text: () => (typeof payload === 'string' ? payload : JSON.stringify(payload)) },
+    text: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
   });
 };
 
@@ -119,12 +120,12 @@ describe('wire schemas contain only fields the Gemini API accepts', () => {
   // every call's schema and assert each level only carries fields from this
   // SDK version's typed Schema surface.
   const ALLOWED_BY_TYPE = {
-    string: ['type', 'description', 'nullable', 'enum', 'format'],
-    number: ['type', 'description', 'nullable', 'format'],
-    integer: ['type', 'description', 'nullable', 'format'],
-    boolean: ['type', 'description', 'nullable'],
-    array: ['type', 'description', 'nullable', 'items', 'minItems', 'maxItems'],
-    object: ['type', 'description', 'nullable', 'properties', 'required'],
+    STRING: ['type', 'description', 'nullable', 'enum', 'format'],
+    NUMBER: ['type', 'description', 'nullable', 'format'],
+    INTEGER: ['type', 'description', 'nullable', 'format'],
+    BOOLEAN: ['type', 'description', 'nullable'],
+    ARRAY: ['type', 'description', 'nullable', 'items', 'minItems', 'maxItems'],
+    OBJECT: ['type', 'description', 'nullable', 'properties', 'required'],
   };
 
   const assertClean = (schema, path) => {
@@ -137,8 +138,8 @@ describe('wire schemas contain only fields the Gemini API accepts', () => {
         { path, unexpectedField: null }
       );
     }
-    if (schema.type === 'array') assertClean(schema.items, `${path}.items`);
-    if (schema.type === 'object') {
+    if (schema.type === 'ARRAY') assertClean(schema.items, `${path}.items`);
+    if (schema.type === 'OBJECT') {
       for (const [key, prop] of Object.entries(schema.properties)) {
         assertClean(prop, `${path}.${key}`);
       }
@@ -159,14 +160,18 @@ describe('every Gemini call requests structured JSON output', () => {
     await invoke();
     expect(__generateContent).toHaveBeenCalledWith(
       expect.objectContaining({
-        generationConfig: expect.objectContaining({
+        model: expect.any(String),
+        config: expect.objectContaining({
           responseMimeType: 'application/json',
-          responseSchema: expect.objectContaining({ type: 'object' }),
+          responseSchema: expect.objectContaining({ type: 'OBJECT' }),
+          // Every call carries the overall deadline (the AI-latency fix).
+          abortSignal: expect.any(AbortSignal),
         }),
-      }),
-      // Every call carries the per-request timeout (the AI-latency fix).
-      expect.objectContaining({ timeout: expect.any(Number) })
+      })
     );
+    // No thinking option is set by the SDK swap.
+    expect(__generateContent.mock.calls[0][0].config).not.toHaveProperty('thinkingConfig');
+    expect(__generateContent.mock.calls[0]).toHaveLength(1);
   });
 
   it.each(CALL_TABLE)('%s resolves on a schema-conformant response', async (_name, invoke, payload) => {

@@ -24,6 +24,9 @@ function avgScore(turns: any[]) {
 // 403 BYOK_REQUIRED otherwise). Past sessions stay readable either way.
 const isKeyRequiredError = (e: unknown) =>
   e instanceof ApiError && e.status === 403 && e.body?.code === 'BYOK_REQUIRED';
+// Google refused the saved key (wrong, revoked or restricted).
+const isKeyRejectedError = (e: unknown) =>
+  e instanceof ApiError && e.body?.code === 'BYOK_KEY_REJECTED';
 
 export default function InterviewPage() {
   const { showToast } = useToast();
@@ -31,8 +34,10 @@ export default function InterviewPage() {
   // Set when the server says a key is needed even though the page thought
   // one was there (for example the key was removed in another tab).
   const [keyRejected, setKeyRejected] = useState(false);
+  // Set when Google refused the saved key.
+  const [keyInvalid, setKeyInvalid] = useState(false);
   const needsSignIn = !authLoading && !user;
-  const needsKey = !authLoading && !!user && (!user.hasOwnKey || keyRejected);
+  const needsKey = !authLoading && !!user && (!user.hasOwnKey || keyRejected || keyInvalid);
   const [jobs, setJobs] = useState<any[]>([]);
   const [selectedJobId, setSelectedJobId] = useState('');
   const [session, setSession] = useState<any>(null);
@@ -63,6 +68,7 @@ export default function InterviewPage() {
       setAnswer('');
     } catch (e: any) {
       if (isKeyRequiredError(e)) setKeyRejected(true);
+      if (isKeyRejectedError(e)) setKeyInvalid(true);
       showToast(e.message || 'Failed to start interview', 'error');
     }
     setStarting(false);
@@ -76,9 +82,10 @@ export default function InterviewPage() {
       const data = await apiJson('/api/interview/answer', 'POST', { sessionId: session._id, question, answer });
       setLastFeedback({ score: data.score, feedback: data.feedback });
     } catch (e: any) {
-      if (isKeyRequiredError(e)) {
+      if (isKeyRequiredError(e) || isKeyRejectedError(e)) {
         // Leave the running session so the notice with the Settings link shows.
-        setKeyRejected(true);
+        if (isKeyRequiredError(e)) setKeyRejected(true);
+        else setKeyInvalid(true);
         setSession(null);
       }
       showToast(e.message || 'Failed to evaluate answer', 'error');
@@ -163,9 +170,13 @@ export default function InterviewPage() {
           </Card>
         ) : needsKey ? (
           <Card className="p-6">
-            <h2 className="text-lg font-bold text-[#202124] mb-1">Add your Gemini API key to start</h2>
+            <h2 className="text-lg font-bold text-[#202124] mb-1">
+              {keyInvalid ? 'Your Gemini API key was rejected' : 'Add your Gemini API key to start'}
+            </h2>
             <p className="text-sm text-[#5f6368] mb-4">
-              Mock Interview runs on your own Gemini API key. Add one in Settings, then come back here.
+              {keyInvalid
+                ? 'Google did not accept the key saved in Settings. Replace it there, then come back here.'
+                : 'Mock Interview runs on your own Gemini API key. Add one in Settings, then come back here.'}
             </p>
             <Link href="/settings" className="text-sm font-semibold text-[#1a73e8] hover:underline">Go to Settings</Link>
           </Card>

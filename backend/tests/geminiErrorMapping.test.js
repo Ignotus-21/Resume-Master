@@ -212,10 +212,10 @@ describe('usage accounting with the new response shape', () => {
     });
     const res = await request(createApp()).post('/api/ai/rewrite-bullet').send({ bullet: 'Did stuff' });
     expect(res.status).toBe(200);
-    expect(TokenUsage.create).toHaveBeenCalledWith(expect.objectContaining({ inputTokens: 120, outputTokens: 30 }));
-    // Thinking tokens are still not billed in this change: 150 - reservation.
+    // Thinking tokens are billed as output: 30 + 200.
+    expect(TokenUsage.create).toHaveBeenCalledWith(expect.objectContaining({ inputTokens: 120, outputTokens: 230 }));
     const trueUp = ApiUsage.findOneAndUpdate.mock.calls.find(
-      ([, update]) => update && update.$inc && update.$inc.usedTokens === 150 - RESERVE_ESTIMATE
+      ([, update]) => update && update.$inc && update.$inc.usedTokens === 350 - RESERVE_ESTIMATE
     );
     expect(trueUp).toBeTruthy();
   });

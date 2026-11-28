@@ -79,6 +79,26 @@ const getClient = (apiKey) => {
   return defaultClient;
 };
 
+// How much the model may "think" before answering, per call type (each
+// GEMINI_CALLS entry names one). Each constant is the object sent as
+// config.thinkingConfig. Measured against gemini-3.8-flash, which accepts a
+// token budget (0 switches thinking off) and the levels LOW/MEDIUM/HIGH but
+// rejects MINIMAL. With no setting at all the model chooses for itself: a
+// one-line bullet rewrite spent 470-790 thinking tokens for ~45 of output.
+//   micro - short rewrites; no thinking.
+//   heavy - parsing, tailoring, analysis; thinking capped at 1,024 tokens.
+const THINKING_MICRO = { thinkingBudget: 0 };
+const THINKING_HEAVY = { thinkingBudget: 1024 };
+const THINKING_CONFIGS = { micro: THINKING_MICRO, heavy: THINKING_HEAVY };
+
+// GEMINI_MODEL can point at a model that refuses these values (some models
+// cannot switch thinking off). Google answers that with a 400 naming the
+// thinking setting. Rather than fail every AI feature, the call is repeated
+// once without the setting and the setting stays off for this process.
+let thinkingConfigSupported = true;
+const isThinkingConfigRejected = (error) =>
+  Boolean(error) && error.status === 400 && /thinking/i.test(String(error.message));
+
 const UNAVAILABLE_MESSAGE = 'The AI service is currently unavailable. Please try again shortly.';
 
 // Google rejecting the key itself. Observed live with an invalid key:
@@ -129,9 +149,9 @@ const toAiError = (error, { byok }) => {
 // user isn't charged for a response they never got to use.
 // One line per Gemini call, on success and on failure. `durationMs` covers the
 // whole call including the retry wait. Token fields come from usageMetadata
-// and are 0 when the call failed before a response arrived. `thoughts` is
-// logged here but not billed yet; billing it is a later change that ships
-// together with the setting that limits it.
+// and are 0 when the call failed before a response arrived. `thoughts` are the
+// model's thinking tokens; they are billed (see utils/trackUsage.js), so
+// in + out + thoughts is what the call cost the user's allowance.
 const logGeminiCall = ({ label, service, ok, durationMs, usage, byok }) => {
   const u = usage || {};
   console.log(
@@ -149,15 +169,25 @@ const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
   let usage = null;
   let ok = false;
   try {
-    const response = await callGeminiWithRetry((signal) => ai.models.generateContent({
+    const send = (withThinking) => callGeminiWithRetry((signal) => ai.models.generateContent({
       model: MODEL_NAME,
       contents: [{ role: 'user', parts }],
       config: {
         responseMimeType: 'application/json',
         responseSchema: call.schema,
         abortSignal: signal,
+        ...(withThinking ? { thinkingConfig: THINKING_CONFIGS[call.thinking] } : {}),
       },
     }));
+    let response;
+    try {
+      response = await send(thinkingConfigSupported);
+    } catch (error) {
+      if (!thinkingConfigSupported || !isThinkingConfigRejected(error)) throw error;
+      console.error(`[gemini] model=${MODEL_NAME} rejected the thinking setting; continuing without it:`, String(error.message).slice(0, 300));
+      thinkingConfigSupported = false;
+      response = await send(false);
+    }
     usage = response.usageMetadata || null;
     // `text` is a plain string getter in this SDK. It is undefined when the
     // reply has no text part (safety block, or the output limit hit before
@@ -473,6 +503,8 @@ const evaluateInterviewAnswer = async (question, answer, jobDescription, apiKey,
 };
 
 module.exports = {
+  THINKING_MICRO,
+  THINKING_HEAVY,
   callGeminiWithRetry,
   parseResumeData,
   tailorResume,

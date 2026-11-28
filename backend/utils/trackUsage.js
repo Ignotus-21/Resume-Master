@@ -15,9 +15,13 @@ const trackUsage = async (req, service, response) => {
     // usageMetadata sits directly on it.
     if (!response || !response.usageMetadata) return;
 
-    const inputTokens = response.usageMetadata.promptTokenCount || 0;
-    const outputTokens = response.usageMetadata.candidatesTokenCount || 0;
-    const totalTokens = inputTokens + outputTokens;
+    // Thinking tokens are output the model produced and Google bills, so they
+    // count as output here. totalTokenCount is used as a floor in case the
+    // API ever reports a total above the parts it itemises.
+    const usage = response.usageMetadata;
+    const inputTokens = usage.promptTokenCount || 0;
+    const outputTokens = (usage.candidatesTokenCount || 0) + (usage.thoughtsTokenCount || 0);
+    const totalTokens = Math.max(inputTokens + outputTokens, usage.totalTokenCount || 0);
 
     const identity = req.user ? req.user.id : req.quotaIdentity;
 

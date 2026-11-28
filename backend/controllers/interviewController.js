@@ -4,6 +4,7 @@ const Job = require('../models/Job');
 const { generateInterviewQuestions, evaluateInterviewAnswer } = require('../services/geminiService');
 const { enforceGeminiQuota } = require('../utils/geminiGate');
 const { respondError } = require('../utils/aiError');
+const { MAX_ANSWER_LENGTH, capJobDescription } = require('../shared/limits');
 
 const start = async (req, res) => {
   const { jobId, jdText } = req.body;
@@ -26,6 +27,8 @@ const start = async (req, res) => {
     }
 
     if (!jobDescription) return res.status(400).json({ message: 'A job or job description is required' });
+    // Capped after resolving, so a long saved job description is covered too.
+    jobDescription = capJobDescription(jobDescription);
 
     const quotaRejection = await enforceGeminiQuota(req);
     if (quotaRejection) return res.status(quotaRejection.status).json(quotaRejection.body);
@@ -60,6 +63,9 @@ const answer = async (req, res) => {
   if (typeof answerText !== 'string' || !answerText.trim()) {
     return res.status(400).json({ message: 'An answer is required' });
   }
+  if (answerText.trim().length > MAX_ANSWER_LENGTH) {
+    return res.status(400).json({ message: 'Answer is too long' });
+  }
 
   try {
     const session = await InterviewSession.findOne({ _id: sessionId, owner: req.identity }).populate('job');
@@ -68,7 +74,7 @@ const answer = async (req, res) => {
     const quotaRejection = await enforceGeminiQuota(req);
     if (quotaRejection) return res.status(quotaRejection.status).json(quotaRejection.body);
 
-    const jobDescription = session.job?.jdText || session.role;
+    const jobDescription = capJobDescription(session.job?.jdText || session.role);
     const evaluation = await evaluateInterviewAnswer(question, answerText, jobDescription, req.geminiApiKey, req);
 
     session.turns.push({

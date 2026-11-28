@@ -56,11 +56,44 @@ const countPdfPages = (pdfBuffer) => {
   return max || 1;
 };
 
-// KNOWN RISK (pipeline proof, 2026-07-12): concurrent tectonic processes
-// contend on the shared package-cache lock — a compile running alongside
-// parallel compiles was observed blocking 250s+ despite the 30s execFile
-// timeout below. Fine while compiles are serialized per process; revisit
-// before ever parallelizing compiles in production.
+// One Tectonic process at a time, per Node process.
+//
+// Concurrent tectonic processes contend on the shared package-cache lock: a
+// compile running alongside parallel compiles was observed blocking 250s+
+// despite the 30s execFile timeout (pipeline proof, 2026-07-12). Compiles
+// were never actually serialized before this lock existed — every request
+// spawned its own process. The lock below is first-in, first-out and lives in
+// this process's memory, which is sufficient while the backend runs as a
+// single instance.
+//
+// The queue is bounded. With a 30s timeout per compile, an unbounded queue
+// would let a burst hold requests open for minutes; beyond
+// MAX_WAITING_COMPILES the caller is told to try again instead.
+const MAX_WAITING_COMPILES = 10;
+let compileRunning = false;
+const compileWaiters = [];
+
+// Resolves true once the caller holds the slot, or false straight away when
+// the waiting line is full.
+const acquireCompileSlot = () => {
+  if (!compileRunning) {
+    compileRunning = true;
+    return Promise.resolve(true);
+  }
+  if (compileWaiters.length >= MAX_WAITING_COMPILES) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    compileWaiters.push(() => resolve(true));
+  });
+};
+
+// Hands the slot directly to the next waiter (compileRunning stays true), so
+// a newly arriving request can never jump the line.
+const releaseCompileSlot = () => {
+  const next = compileWaiters.shift();
+  if (next) next();
+  else compileRunning = false;
+};
+
 const compileLatex = async (latexCode) => {
   if (typeof latexCode !== 'string' || latexCode.length === 0) {
     return { success: false, error: 'LaTeX code is required' };
@@ -74,6 +107,25 @@ const compileLatex = async (latexCode) => {
     return { success: false, error: 'LaTeX source contains disallowed file-inclusion commands (\\input, \\include, \\openin, etc.)' };
   }
 
+  // Invalid input is rejected above without ever taking a queue position.
+  const queuedAt = Date.now();
+  const admitted = await acquireCompileSlot();
+  if (!admitted) {
+    return { success: false, error: 'The compile queue is full. Try again in a moment.' };
+  }
+  const queueWaitMs = Date.now() - queuedAt;
+  try {
+    const result = await runTectonic(latexCode);
+    return { ...result, queueWaitMs };
+  } finally {
+    // Always release, whatever happened above, so one failed compile can
+    // never leave every later compile waiting.
+    releaseCompileSlot();
+  }
+};
+
+// The compile itself. Only ever called while holding the compile slot.
+const runTectonic = async (latexCode) => {
   // Collision-resistant per-job directory so concurrent compiles never share a
   // working dir (which would risk mixing one user's output into another's).
   const jobId = crypto.randomUUID();
@@ -108,6 +160,11 @@ const compileLatex = async (latexCode) => {
         texPath,
       ], {
         timeout: 30000, // Increased timeout because downloading packages takes time
+        // The default signal on timeout is SIGTERM, which a stuck process can
+        // ignore; while it lingers it would hold the compile slot. SIGKILL
+        // cannot be ignored. (Not shown to fix the 250s hang recorded above —
+        // serializing removes the concurrent runs that caused that.)
+        killSignal: 'SIGKILL',
         cwd: workDir,
         // Tectonic needs HOME to find its cache/config dir (set up in the
         // Dockerfile for the non-root `node` user) — passing only PATH here

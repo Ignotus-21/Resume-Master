@@ -3,13 +3,15 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { apiFetch, apiJson, ApiError } from '@/lib/api';
 import { useToast } from '@/components/ui/Toast';
 import { createAutosaver, type Autosaver, type AutosaveState } from '@/lib/autosave';
+import { useSubmitGuard } from '@/lib/useSubmitGuard';
+import { createLatestOnlyRunner, type LatestOnlyRunner } from '@/lib/latestOnly';
 import type { ResumeDocument, ResumeContent, DesignTokens, TemplateId, CompileError } from '@/lib/resumeSchema';
 import { DEFAULT_DESIGN } from '@/lib/resumeSchema';
 
 // All data/API state for the resume workspace: list + job fetching,
-// generation, the compile pipeline (debounced, cancellable, cache-friendly),
-// saving (autosave with retry), eject/revert, duplication and feedback. Pure
-// UI state stays in the components.
+// generation, the compile pipeline (debounced, one request at a time,
+// cache-friendly), saving (autosave with retry), eject/revert, duplication
+// and feedback. Pure UI state stays in the components.
 
 const AUTO_COMPILE_KEY = 'rm.autoCompile';
 const COMPILE_DEBOUNCE_MS = 800;
@@ -19,6 +21,7 @@ const AUTOSAVE_DEBOUNCE_MS = 1500;
 
 export function useWorkspace(preSelectedJobId: string | null) {
   const { showToast } = useToast();
+  const { run: runGuarded } = useSubmitGuard();
 
   const [resumes, setResumes] = useState<ResumeDocument[]>([]);
   const [jobs, setJobs] = useState<any[]>([]);
@@ -49,8 +52,7 @@ export function useWorkspace(preSelectedJobId: string | null) {
   const [isCompiling, setIsCompiling] = useState(false);
   const [autoCompile, setAutoCompileState] = useState(true);
 
-  const abortRef = useRef<AbortController | null>(null);
-  const compileSeqRef = useRef(0);
+
 
   useEffect(() => {
     setAutoCompileState(localStorage.getItem(AUTO_COMPILE_KEY) !== 'off');
@@ -159,10 +161,10 @@ export function useWorkspace(preSelectedJobId: string | null) {
 
   // --- compile --------------------------------------------------------------
 
-  const compile = useCallback(async (target?: ResumeDocument) => {
-    const d = target || doc;
-    if (!d) return;
-
+  // One request for one document. The reply is applied only if that document
+  // is still the open one, so a compile that outlives a document switch can
+  // never paint the previous resume's PDF into the new one's preview.
+  const runCompile = useCallback(async (d: ResumeDocument) => {
     const body =
       d.mode === 'latex'
         ? { latexCode: d.latexSource || '' }
@@ -170,22 +172,14 @@ export function useWorkspace(preSelectedJobId: string | null) {
     if (d.mode === 'latex' && !d.latexSource) return;
     if (d.mode !== 'latex' && !d.content) return;
 
-    // Cancel the in-flight compile; guard with a sequence number so an older
-    // response can never overwrite a newer preview.
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const seq = ++compileSeqRef.current;
-
-    setIsCompiling(true);
+    const stillOpen = () => docRef.current?._id === d._id;
     try {
       const data = await apiFetch('/api/resumes/compile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: controller.signal,
       });
-      if (seq !== compileSeqRef.current) return;
+      if (!stillOpen()) return;
       if (data.success) {
         setPdfData(data.pdf);
         setPages(data.pages ?? null);
@@ -197,14 +191,26 @@ export function useWorkspace(preSelectedJobId: string | null) {
         setCompileLog(data.log || data.error || 'Unknown compilation error');
       }
     } catch (error: any) {
-      if (error?.name === 'AbortError') return;
-      if (seq !== compileSeqRef.current) return;
+      if (!stillOpen()) return;
       console.error('Compilation error:', error);
       setCompileLog(error.message || 'Failed to reach the compile server');
-    } finally {
-      if (seq === compileSeqRef.current) setIsCompiling(false);
     }
-  }, [doc]);
+  }, []);
+
+  // Always compiles the latest document (read through docRef at send time).
+  // One compile request per tab at a time: a change that arrives while a
+  // compile is in flight produces ONE follow-up with the latest document when
+  // the current request returns, never a backlog (see lib/latestOnly.ts).
+  const compileRunnerRef = useRef<LatestOnlyRunner | null>(null);
+  const compile = useCallback(() => {
+    if (!compileRunnerRef.current) {
+      compileRunnerRef.current = createLatestOnlyRunner(async () => {
+        const d = docRef.current;
+        if (d) await runCompile(d);
+      }, setIsCompiling);
+    }
+    return compileRunnerRef.current.trigger();
+  }, [runCompile]);
 
   // Debounced auto-compile on any change to what the document renders from.
   const compileKey = doc
@@ -237,22 +243,12 @@ export function useWorkspace(preSelectedJobId: string | null) {
       payload.design = d.design;
       payload.templateId = d.templateId;
     }
-    let updated: ResumeDocument;
-    try {
-      updated = await apiJson(`/api/resumes/${d._id}`, 'PUT', payload);
-    } catch (err) {
-      // The server rejects a save whose baseUpdatedAt no longer matches the
-      // stored doc (someone else saved first) with 409 instead of applying
-      // it — surface that distinctly so the user knows to reload rather than
-      // reading it as a generic network failure.
-      if (err instanceof ApiError && err.status === 409) {
-        showToast(
-          'This resume was changed in another tab or session. Reload the page to see the latest version before saving again.',
-          'error'
-        );
-      }
-      throw err;
-    }
+    // The server rejects a save whose baseUpdatedAt no longer matches the
+    // stored doc (someone else saved first) with 409 instead of applying it.
+    // The error propagates to the autosaver, which treats a 409 as terminal
+    // (see isTerminalError below) and parks at 'conflict'; the workspace then
+    // shows a banner with a "Reload latest" action in place of a toast.
+    const updated: ResumeDocument = await apiJson(`/api/resumes/${d._id}`, 'PUT', payload);
     // Merge only server-authoritative fields. Replacing the whole doc would
     // clobber keystrokes typed while this request was in flight; those edits
     // stay local and the autosaver persists them on its next pass.
@@ -262,7 +258,6 @@ export function useWorkspace(preSelectedJobId: string | null) {
         r._id === updated._id ? { ...r, versionName: updated.versionName, updatedAt: updated.updatedAt } : r
       )
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // One autosaver per open document.
@@ -275,6 +270,9 @@ export function useWorkspace(preSelectedJobId: string | null) {
     const saver = createAutosaver({
       save: performSave,
       debounceMs: AUTOSAVE_DEBOUNCE_MS,
+      // A 409 means the server copy changed underneath this tab. Re-sending
+      // the same stale save can never succeed, so stop instead of retrying.
+      isTerminalError: (err) => err instanceof ApiError && err.status === 409,
       onStateChange: setSaveState,
     });
     autosaveRef.current = saver;
@@ -309,12 +307,43 @@ export function useWorkspace(preSelectedJobId: string | null) {
     if (!saver) return null;
     const ok = await saver.flush();
     if (!ok) {
-      showToast('Save failed, your changes are kept in this tab and will be retried.', 'error');
+      // Parked on a conflict: nothing was sent and nothing will be retried.
+      // The conflict banner already explains what to do.
+      if (saver.getState() !== 'conflict') {
+        showToast('Save failed, your changes are kept in this tab and will be retried.', 'error');
+      }
       return null;
     }
     return docRef.current;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Resolve a save conflict: replace this tab's copy with the server's. The
+  // unsaved edits in this tab are discarded — the banner says so before the
+  // user clicks. The autosaver is only marked clean once the fetch succeeds,
+  // so a failed reload leaves the conflict (and the banner) in place.
+  const reloadLatest = useCallback(async () => {
+    await runGuarded(async () => {
+      const d = docRef.current;
+      if (!d) return;
+      try {
+        const full: ResumeDocument = await apiFetch(`/api/resumes/${d._id}`);
+        if (docRef.current?._id !== full._id) return; // switched away meanwhile
+        if (!full.design) full.design = { ...DEFAULT_DESIGN };
+        autosaveRef.current?.markClean();
+        setDoc(full);
+        setTex(full.mode === 'latex' ? (full.latexSource || full.latex || '') : (full.latex || ''));
+        setResumes((prev) =>
+          prev.map((r) =>
+            r._id === full._id ? { ...r, versionName: full.versionName, updatedAt: full.updatedAt } : r
+          )
+        );
+      } catch (error) {
+        showToast(error instanceof Error && error.message ? error.message : 'Failed to reload the latest version', 'error');
+      }
+    }, 'reload');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runGuarded]);
 
   const eject = useCallback(async () => {
     if (!doc) return;
@@ -361,16 +390,19 @@ export function useWorkspace(preSelectedJobId: string | null) {
   }, [doc]);
 
   const duplicate = useCallback(async (id: string) => {
-    try {
-      const copy: ResumeDocument = await apiJson(`/api/resumes/${id}/duplicate`, 'POST', {});
-      setResumes((prev) => [copy, ...prev]);
-      await selectResume(copy);
-      showToast('Duplicated. You are now editing the copy.', 'success');
-    } catch (error: any) {
-      showToast(error.message || 'Failed to duplicate', 'error');
-    }
+    // Guarded per resume: a double click must not create two copies.
+    await runGuarded(async () => {
+      try {
+        const copy: ResumeDocument = await apiJson(`/api/resumes/${id}/duplicate`, 'POST', {});
+        setResumes((prev) => [copy, ...prev]);
+        await selectResume(copy);
+        showToast('Duplicated. You are now editing the copy.', 'success');
+      } catch (error: any) {
+        showToast(error.message || 'Failed to duplicate', 'error');
+      }
+    }, `duplicate:${id}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectResume]);
+  }, [selectResume, runGuarded]);
 
   // Three entry paths, mirroring the backend: a saved job, a pasted JD (the
   // Job record is created server-side, behind the scenes), or neither — an
@@ -379,31 +411,37 @@ export function useWorkspace(preSelectedJobId: string | null) {
     templateId: string,
     source: { jobId?: string; jdText?: string } = {}
   ) => {
-    setGenerating(true);
-    try {
-      const data: ResumeDocument = await apiJson('/api/resumes/generate', 'POST', {
-        ...(source.jobId ? { jobId: source.jobId } : {}),
-        ...(source.jdText ? { jdText: source.jdText } : {}),
-        templateId,
-      });
-      setResumes((prev) => [data, ...prev]);
-      await selectResume(data);
-      if (source.jdText) {
-        // The backend created a Job from the pasted JD — pick up its name.
-        fetchJobs();
-        const job: any = data.job;
-        if (job?.role) showToast(`Added "${job.role}${job.company ? ` at ${job.company}` : ''}" to your job tracker.`, 'success');
+    // Guarded: a second call while one is in flight would spend a second
+    // Gemini call and create a second resume (and, for a pasted JD, a second
+    // job). A skipped call resolves to null, same as a failed one.
+    const result = await runGuarded(async () => {
+      setGenerating(true);
+      try {
+        const data: ResumeDocument = await apiJson('/api/resumes/generate', 'POST', {
+          ...(source.jobId ? { jobId: source.jobId } : {}),
+          ...(source.jdText ? { jdText: source.jdText } : {}),
+          templateId,
+        });
+        setResumes((prev) => [data, ...prev]);
+        await selectResume(data);
+        if (source.jdText) {
+          // The backend created a Job from the pasted JD — pick up its name.
+          fetchJobs();
+          const job: any = data.job;
+          if (job?.role) showToast(`Added "${job.role}${job.company ? ` at ${job.company}` : ''}" to your job tracker.`, 'success');
+        }
+        return data;
+      } catch (error: any) {
+        console.error('Error generating resume:', error);
+        showToast(error.message || 'Failed to generate. Ensure Gemini Key is set.', 'error');
+        return null;
+      } finally {
+        setGenerating(false);
       }
-      return data;
-    } catch (error: any) {
-      console.error('Error generating resume:', error);
-      showToast(error.message || 'Failed to generate. Ensure Gemini Key is set.', 'error');
-      return null;
-    } finally {
-      setGenerating(false);
-    }
+    }, 'generate');
+    return result ?? null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectResume, fetchJobs]);
+  }, [selectResume, fetchJobs, runGuarded]);
 
   const remove = useCallback(async (id: string) => {
     try {
@@ -425,6 +463,6 @@ export function useWorkspace(preSelectedJobId: string | null) {
     doc, selectResume, patchDoc, setContent, setDesign, setTemplateId, setLatexSource,
     pdfData, pages, tex, compileErrors, compileLog, isCompiling,
     autoCompile, setAutoCompile, compile,
-    save, eject, revert, duplicate, generate, remove,
+    save, reloadLatest, eject, revert, duplicate, generate, remove,
   };
 }

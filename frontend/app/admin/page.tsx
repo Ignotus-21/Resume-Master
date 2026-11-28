@@ -7,6 +7,7 @@ import { Users, Server, Activity, UserX, Settings, LayoutDashboard, BarChart3, B
 import { useAuth } from '@/lib/auth-context';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/Toast';
+import { useSubmitGuard } from '@/lib/useSubmitGuard';
 
 // Each service gets a visually distinct hue so the legend swatches and
 // stacked bars never collide. Keep these unique — do not reuse a color
@@ -71,6 +72,7 @@ export default function AdminDashboard() {
   const { user, loading: authLoading } = useAuth();
   const router = useRouter();
   const { showToast } = useToast();
+  const guard = useSubmitGuard();
   
   const [stats, setStats] = useState<any>(null);
   const [compileStats, setCompileStats] = useState<any>(null);
@@ -135,13 +137,17 @@ export default function AdminDashboard() {
   };
 
   const handleGrantTokens = async (userId: string, amount: number) => {
-    try {
-      await apiJson(`/api/admin/users/${userId}/tokens`, 'POST', { amount });
-      showToast(`Granted ${amount} tokens successfully`, 'success');
-      fetchData();
-    } catch (err: any) {
-      showToast(err.message || 'Failed to grant tokens', 'error');
-    }
+    // Guarded per user: the grant adds to the balance, so a double click
+    // would grant twice.
+    await guard.run(async () => {
+      try {
+        await apiJson(`/api/admin/users/${userId}/tokens`, 'POST', { amount });
+        showToast(`Granted ${amount} tokens successfully`, 'success');
+        await fetchData();
+      } catch (err: any) {
+        showToast(err.message || 'Failed to grant tokens', 'error');
+      }
+    }, `grant:${userId}`);
   };
 
   if (authLoading || !user?.isAdmin) {
@@ -419,7 +425,7 @@ export default function AdminDashboard() {
                       )}
                     </td>
                     <td className="p-4 align-top">
-                      <button onClick={() => handleGrantTokens(u.id, 5000)} className="py-1 px-3 rounded-full text-xs font-semibold transition-colors bg-[#e8f0fe] text-[#1a73e8] hover:bg-[#d2e3fc]">
+                      <button onClick={() => handleGrantTokens(u.id, 5000)} disabled={guard.isBusy(`grant:${u.id}`)} className="py-1 px-3 rounded-full text-xs font-semibold transition-colors bg-[#e8f0fe] text-[#1a73e8] hover:bg-[#d2e3fc] disabled:opacity-50 disabled:cursor-not-allowed">
                         +5k Tokens
                       </button>
                     </td>

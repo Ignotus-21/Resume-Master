@@ -85,9 +85,27 @@ const getModel = (apiKey) => {
 // error, unreadable JSON, schema violation) lands in the catch with the
 // reservation still outstanding, so refundReservation gives it back and the
 // user isn't charged for a response they never got to use.
+// One line per Gemini call, on success and on failure. `durationMs` covers the
+// whole call including the retry wait. Token fields come from usageMetadata
+// and are 0 when the call failed before a response arrived. `thoughts` is
+// logged here but not billed yet; billing it is a later change that ships
+// together with the setting that limits it.
+const logGeminiCall = ({ label, service, ok, durationMs, usage, byok }) => {
+  const u = usage || {};
+  console.log(
+    `[gemini] label=${String(label).replace(/\s+/g, '_')} service=${service || 'none'} model=${MODEL_NAME}` +
+    ` ok=${ok} durationMs=${durationMs}` +
+    ` in=${u.promptTokenCount || 0} out=${u.candidatesTokenCount || 0} thoughts=${u.thoughtsTokenCount || 0}` +
+    ` byok=${Boolean(byok)}`
+  );
+};
+
 const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
   const model = getModel(apiKey);
   let tracked = false;
+  const started = Date.now();
+  let usage = null;
+  let ok = false;
   try {
     const result = await callGeminiWithRetry((requestOptions) => model.generateContent({
       contents: [{ role: 'user', parts }],
@@ -97,8 +115,10 @@ const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
       },
     }, requestOptions));
     const response = await result.response;
+    usage = response.usageMetadata || null;
     const data = parseAndValidate(response.text(), call, label);
     if (req) { await trackUsage(req, service, result); tracked = true; }
+    ok = true;
     return data;
   } catch (error) {
     if (isAbortError(error)) {
@@ -112,6 +132,8 @@ const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
       code: 'AI_UNAVAILABLE',
       cause: error,
     });
+  } finally {
+    logGeminiCall({ label, service, ok, durationMs: Date.now() - started, usage, byok: apiKey });
   }
 };
 

@@ -4,14 +4,16 @@ const { GoogleGenerativeAI } = require("@google/generative-ai");
 const { AiError } = require('../utils/aiError');
 const { GEMINI_CALLS, parseAndValidate } = require('./geminiSchemas');
 
-const MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+const MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 // Per-attempt cap on how long a single Gemini request may run. emailService
 // and turnstileService already bound their upstream calls this way; without
-// it a wedged Gemini request held the client's HTTP response open for 1-2
-// minutes until the client gave up (HTTP 499). The SDK turns this into an
+// it a wedged Gemini request held the client's HTTP response open until the
+// client gave up (HTTP 499). Structured JSON resume parsing/tailoring on
+// thinking-enabled Flash models routinely takes 30-60s, so default to 90s
+// (still within Vercel's rewrite proxy timeout). The SDK turns this into an
 // AbortController deadline on its fetch.
-const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 28000;
+const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 90000;
 const GEMINI_RETRY_BACKOFF_MS = Number(process.env.GEMINI_RETRY_BACKOFF_MS) || 1000;
 const GEMINI_REQUEST_OPTIONS = { timeout: GEMINI_TIMEOUT_MS };
 
@@ -87,7 +89,11 @@ const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
     if (req) { await trackUsage(req, service, result); tracked = true; }
     return data;
   } catch (error) {
-    console.error(`Gemini ${label} error:`, error.detail || error);
+    if (error && error.name === 'AbortError') {
+      console.error(`Gemini ${label} timed out after ${GEMINI_TIMEOUT_MS}ms (model=${MODEL_NAME}):`, error);
+    } else {
+      console.error(`Gemini ${label} error (model=${MODEL_NAME}):`, error.detail || error);
+    }
     if (req && !tracked) await refundReservation(req).catch(() => {});
     if (error instanceof AiError) throw error;
     throw new AiError('The AI service is currently unavailable. Please try again shortly.', {

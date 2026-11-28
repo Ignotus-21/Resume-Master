@@ -7,7 +7,7 @@ const { trackUsage } = require('../utils/trackUsage');
 const { refundReservation } = require('../services/quotaService');
 const { respondError } = require('../utils/aiError');
 
-const CHAT_MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+const CHAT_MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 let defaultClient = null;
 const getChatModel = (apiKey) => {

@@ -249,3 +249,48 @@ describe('job description sent to Gemini is capped after it is resolved', () => 
     });
   });
 });
+
+// A JSON body can carry jdText as an array or object. It is truthy and has no
+// string length, so it used to skip the cap and be joined into the prompt.
+describe('a job description that is not text is rejected before any quota is reserved', () => {
+  const { enforceGeminiQuota } = require('../utils/geminiGate');
+  const big = Array.from({ length: 50 }, () => 'x'.repeat(1000));
+  const savedJob = (jdText) => ({ _id: 'job1', role: 'Engineer', company: 'Acme', jdText });
+  let app;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    app = createApp();
+    MasterProfile.findOne.mockResolvedValue(makeProfile());
+  });
+
+  it.each([
+    ['POST /api/resumes/feedback', '/api/resumes/feedback', () => gemini.getRecommendations],
+    ['POST /api/cover-letters/generate', '/api/cover-letters/generate', () => gemini.generateCoverLetter],
+    ['POST /api/interview/start', '/api/interview/start', () => gemini.generateInterviewQuestions],
+  ])('%s: array jdText', async (_name, path, geminiFn) => {
+    const res = await request(app).post(path).send({ jdText: big });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/must be text/i);
+    expect(enforceGeminiQuota).not.toHaveBeenCalled();
+    expect(geminiFn()).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['POST /api/resumes/feedback', '/api/resumes/feedback', () => gemini.getRecommendations],
+    ['POST /api/cover-letters/generate', '/api/cover-letters/generate', () => gemini.generateCoverLetter],
+    ['POST /api/interview/start', '/api/interview/start', () => gemini.generateInterviewQuestions],
+  ])('%s: object jdText', async (_name, path, geminiFn) => {
+    const res = await request(app).post(path).send({ jdText: { text: 'hello' } });
+    expect(res.status).toBe(400);
+    expect(enforceGeminiQuota).not.toHaveBeenCalled();
+    expect(geminiFn()).not.toHaveBeenCalled();
+  });
+
+  it('a saved job is unaffected by a non-text jdText sent alongside its id', async () => {
+    Job.findOne.mockResolvedValue(savedJob(SHORT_JD));
+    gemini.getRecommendations.mockResolvedValue({ matchScore: 50 });
+    const res = await request(app).post('/api/resumes/feedback').send({ jobId: 'job1', jdText: big });
+    expect(res.status).toBe(200);
+    expect(gemini.getRecommendations.mock.calls[0][1]).toBe(SHORT_JD);
+  });
+});

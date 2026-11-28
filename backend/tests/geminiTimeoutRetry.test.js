@@ -80,6 +80,51 @@ describe('Gemini timeout + retry', () => {
     expect(elapsed).toBeGreaterThanOrEqual(250);
     expect(elapsed).toBeLessThan(1200);
     expect(global.fetch).toHaveBeenCalledTimes(1);
+    // The SDK wraps AbortError in GoogleGenerativeAIAbortError (whose name is
+    // 'Error'); verify our logger still recognizes it as a timeout.
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringMatching(/timed out after 300ms/),
+      expect.anything()
+    );
+  });
+
+  it('bounds retry attempts to the same overall deadline as a single attempt', async () => {
+    // First attempt returns 503 after 180ms; second attempt hangs. With a
+    // 300ms overall deadline and 25ms backoff, the retry only gets ~95ms
+    // instead of a fresh 300ms window.
+    global.fetch = jest.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        setTimeout(() => resolve(errorHttpResponse(503, 'Service Unavailable', 'slow 503')), 180);
+      }))
+      .mockImplementationOnce(hangingFetch());
+
+    const started = Date.now();
+    const err = await gemini.rewriteBullet('b', 'r', 'jd').then(
+      () => { throw new Error('expected the call to reject'); },
+      (e) => e
+    );
+    const elapsed = Date.now() - started;
+
+    expect(err).toBeInstanceOf(AiError);
+    expect(err.code).toBe('AI_UNAVAILABLE');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(elapsed).toBeGreaterThanOrEqual(250);
+    expect(elapsed).toBeLessThan(550);
+  });
+
+  it('skips retry when the first attempt leaves no budget beyond backoff', async () => {
+    // First attempt returns 503 after 285ms (only ~15ms left < 25ms backoff).
+    global.fetch = jest.fn().mockImplementationOnce(() => new Promise((resolve) => {
+      setTimeout(() => resolve(errorHttpResponse(503, 'Service Unavailable', 'late 503')), 285);
+    }));
+
+    const err = await gemini.rewriteBullet('b', 'r', 'jd').then(
+      () => { throw new Error('expected the call to reject'); },
+      (e) => e
+    );
+    expect(err).toBeInstanceOf(AiError);
+    expect(err.code).toBe('AI_UNAVAILABLE');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
   it('a single 503 recovers via one retry instead of surfacing an error', async () => {

@@ -2,12 +2,12 @@ const ChatSession = require('../models/ChatSession');
 const MasterProfile = require('../models/MasterProfile');
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 const { enforceGeminiQuota } = require('../utils/geminiGate');
-const { generateLinkedInContent, callGeminiWithRetry, GEMINI_REQUEST_OPTIONS } = require('../services/geminiService');
+const { generateLinkedInContent, callGeminiWithRetry } = require('../services/geminiService');
 const { trackUsage } = require('../utils/trackUsage');
 const { refundReservation } = require('../services/quotaService');
 const { respondError } = require('../utils/aiError');
 
-const CHAT_MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.5-flash";
+const CHAT_MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
 let defaultClient = null;
 const getChatModel = (apiKey) => {
@@ -99,7 +99,7 @@ const sendMessage = async (req, res) => {
     // sendMessage would wedge the session), so re-verify this before ever
     // bumping past 0.x — build a fresh ChatSession per attempt instead if
     // that guarantee ever changes.
-    const result = await callGeminiWithRetry(() => chat.sendMessage(message, GEMINI_REQUEST_OPTIONS));
+    const result = await callGeminiWithRetry((requestOptions) => chat.sendMessage(message, requestOptions));
     await trackUsage(req, 'chatbot', result);
     tracked = true;
 

@@ -6,7 +6,7 @@ const { compileLatex } = require('../services/latexService');
 const { render } = require('../services/latex/render');
 const compileCache = require('../services/compileCache');
 const { enforceGeminiQuota } = require('../utils/geminiGate');
-const { MAX_JD_TEXT_LENGTH, capJobDescription } = require('../shared/limits');
+const { MAX_JD_TEXT_LENGTH, capJobDescription, isJobDescriptionText } = require('../shared/limits');
 const { validateDesign, TEMPLATE_IDS, DEFAULT_DESIGN, SECTION_KEYS } = require('../shared/resume');
 const { respondError } = require('../utils/aiError');
 const { profileToContent } = require('../services/resumePatch');
@@ -298,6 +298,7 @@ const getResumeFeedback = async (req, res) => {
     }
 
     if (!jobDescription) return res.status(400).json({ message: 'Job Description is required' });
+    if (!isJobDescriptionText(jobDescription)) return res.status(400).json({ message: 'Job description must be text' });
     jobDescription = capJobDescription(jobDescription);
 
     const quotaRejection = await enforceGeminiQuota(req);

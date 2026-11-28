@@ -20,4 +20,10 @@ const capJobDescription = (text) =>
     ? text.slice(0, MAX_JD_TEXT_LENGTH)
     : text;
 
-module.exports = { MAX_JD_TEXT_LENGTH, MAX_ANSWER_LENGTH, capJobDescription };
+// A job description that reaches a prompt must be text. The request body is
+// JSON, so a caller can send `jdText` as an array or object: it is truthy,
+// has no string length to cap, and would be joined into the prompt at any
+// size. Handlers reject it with 400 before reserving quota.
+const isJobDescriptionText = (value) => typeof value === 'string';
+
+module.exports = { MAX_JD_TEXT_LENGTH, MAX_ANSWER_LENGTH, capJobDescription, isJobDescriptionText };

@@ -222,17 +222,6 @@ const GEMINI_CALLS = {
       inRange(d.score, 0, 100, 'score') ||
       (nonEmpty(d.feedback) ? null : 'feedback must be a non-empty string'),
   },
-  linkedin: {
-    schema: obj({
-      headline: str('Max 220 characters, keyword-rich'),
-      about: str('First-person About section, 3-5 short paragraphs'),
-      experienceHighlights: arr(str(), { minItems: 5, maxItems: 7 }),
-    }),
-    check: (d) =>
-      nonEmpty(d.headline) && nonEmpty(d.about)
-        ? allNonEmpty(d.experienceHighlights, 'experienceHighlights')
-        : 'headline and about must be non-empty strings',
-  },
   coverLetter: {
     schema: obj({
       body: str('The complete cover letter as plain text, paragraphs separated by blank lines'),

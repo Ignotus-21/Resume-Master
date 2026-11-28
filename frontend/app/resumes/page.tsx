@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/Card';
 import { useWorkspace } from './useWorkspace';
 import { ResumeWorkspace } from './ResumeWorkspace';
 import { ImportFlow } from './ImportFlow';
+import { AiPrivacyNote } from '@/components/AiPrivacyNote';
 import { TEMPLATE_IDS, TEMPLATE_LABELS, type TemplateId } from '@/lib/resumeSchema';
 
 // M9 entry points: the primary path is "paste a JD -> Generate" (no job form
@@ -174,6 +175,7 @@ function ResumesPageContent() {
                 </button>
               )}
             </div>
+            <AiPrivacyNote className="mt-2" />
           </div>
         </Card>
       )}

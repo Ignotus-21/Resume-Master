@@ -1,7 +1,9 @@
 'use client';
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { MessagesSquare, Sparkles, ChevronRight, RotateCcw, History, ChevronLeft } from 'lucide-react';
-import { apiFetch, apiJson } from '@/lib/api';
+import { apiFetch, apiJson, ApiError } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/components/ui/Toast';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -18,8 +20,19 @@ function avgScore(turns: any[]) {
   return Math.round(scored.reduce((sum, t) => sum + t.score, 0) / scored.length);
 }
 
+// Mock Interview runs only on the user's own Gemini key (the server answers
+// 403 BYOK_REQUIRED otherwise). Past sessions stay readable either way.
+const isKeyRequiredError = (e: unknown) =>
+  e instanceof ApiError && e.status === 403 && e.body?.code === 'BYOK_REQUIRED';
+
 export default function InterviewPage() {
   const { showToast } = useToast();
+  const { user, loading: authLoading } = useAuth();
+  // Set when the server says a key is needed even though the page thought
+  // one was there (for example the key was removed in another tab).
+  const [keyRejected, setKeyRejected] = useState(false);
+  const needsSignIn = !authLoading && !user;
+  const needsKey = !authLoading && !!user && (!user.hasOwnKey || keyRejected);
   const [jobs, setJobs] = useState<any[]>([]);
   const [selectedJobId, setSelectedJobId] = useState('');
   const [session, setSession] = useState<any>(null);
@@ -49,6 +62,7 @@ export default function InterviewPage() {
       setCurrent(0);
       setAnswer('');
     } catch (e: any) {
+      if (isKeyRequiredError(e)) setKeyRejected(true);
       showToast(e.message || 'Failed to start interview', 'error');
     }
     setStarting(false);
@@ -62,6 +76,11 @@ export default function InterviewPage() {
       const data = await apiJson('/api/interview/answer', 'POST', { sessionId: session._id, question, answer });
       setLastFeedback({ score: data.score, feedback: data.feedback });
     } catch (e: any) {
+      if (isKeyRequiredError(e)) {
+        // Leave the running session so the notice with the Settings link shows.
+        setKeyRejected(true);
+        setSession(null);
+      }
       showToast(e.message || 'Failed to evaluate answer', 'error');
     }
     setSubmitting(false);
@@ -134,20 +153,38 @@ export default function InterviewPage() {
         </div>
       ) : !session ? (
         <>
-        <Card className="p-6">
-          <label className="block text-sm font-medium text-[#5f6368] mb-2">Interview for</label>
-          <select
-            value={selectedJobId}
-            onChange={(e) => setSelectedJobId(e.target.value)}
-            className="w-full border border-[#dadce0] bg-[#f8f9fa] rounded-lg px-4 py-2 h-11 text-[#202124] outline-none focus:ring-2 focus:ring-blue-500 mb-4"
-          >
-            <option value="">-- Choose a job --</option>
-            {jobs.map((j) => <option key={j._id} value={j._id}>{j.role} at {j.company}</option>)}
-          </select>
-          <Button onClick={startInterview} loading={starting}>
-            <Sparkles className="h-4 w-4" /> Start Interview
-          </Button>
-        </Card>
+        {needsSignIn ? (
+          <Card className="p-6">
+            <h2 className="text-lg font-bold text-[#202124] mb-1">Sign in to start a mock interview</h2>
+            <p className="text-sm text-[#5f6368] mb-4">
+              Mock Interview runs on your own Gemini API key, which is stored with your account.
+            </p>
+            <Link href="/login" className="text-sm font-semibold text-[#1a73e8] hover:underline">Sign in</Link>
+          </Card>
+        ) : needsKey ? (
+          <Card className="p-6">
+            <h2 className="text-lg font-bold text-[#202124] mb-1">Add your Gemini API key to start</h2>
+            <p className="text-sm text-[#5f6368] mb-4">
+              Mock Interview runs on your own Gemini API key. Add one in Settings, then come back here.
+            </p>
+            <Link href="/settings" className="text-sm font-semibold text-[#1a73e8] hover:underline">Go to Settings</Link>
+          </Card>
+        ) : (
+          <Card className="p-6">
+            <label className="block text-sm font-medium text-[#5f6368] mb-2">Interview for</label>
+            <select
+              value={selectedJobId}
+              onChange={(e) => setSelectedJobId(e.target.value)}
+              className="w-full border border-[#dadce0] bg-[#f8f9fa] rounded-lg px-4 py-2 h-11 text-[#202124] outline-none focus:ring-2 focus:ring-blue-500 mb-4"
+            >
+              <option value="">-- Choose a job --</option>
+              {jobs.map((j) => <option key={j._id} value={j._id}>{j.role} at {j.company}</option>)}
+            </select>
+            <Button onClick={startInterview} loading={starting}>
+              <Sparkles className="h-4 w-4" /> Start Interview
+            </Button>
+          </Card>
+        )}
 
         {pastSessions.length > 0 && (
           <div className="mt-8">

@@ -27,4 +27,10 @@ describe('disabled chatbot routes', () => {
     const res = await request(app).get('/api/ai/507f1f77bcf86cd799439011');
     expect(res.status).toBe(404);
   });
+
+  // The LinkedIn tool was removed along with its route.
+  it('POST /api/ai/linkedin-rewrite returns 404', async () => {
+    const res = await request(app).post('/api/ai/linkedin-rewrite').send({});
+    expect(res.status).toBe(404);
+  });
 });

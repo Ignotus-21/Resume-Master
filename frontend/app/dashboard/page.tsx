@@ -333,9 +333,14 @@ function DashboardPageInner() {
                   </div>
 
                   <div className="flex justify-between items-center text-sm pt-4 border-t border-[#dadce0] mt-auto">
-                    <Link href={`/resumes?jobId=${job._id}`} className="text-[#1a73e8] hover:text-[#174ea6] font-medium transition">
-                      Generate Resume
-                    </Link>
+                    <div className="flex items-center gap-4">
+                      <Link href={`/resumes?jobId=${job._id}`} className="text-[#1a73e8] hover:text-[#174ea6] font-medium transition">
+                        Generate Resume
+                      </Link>
+                      <Link href={`/cover-letters?jobId=${job._id}`} className="text-[#1a73e8] hover:text-[#174ea6] font-medium transition">
+                        Cover letter
+                      </Link>
+                    </div>
                     <div className="flex items-center gap-3">
                       <button onClick={() => openEditForm(job)} className="text-[#5f6368] hover:text-[#1a73e8] transition" aria-label="Edit job">
                         <Pencil className="h-4 w-4" />

@@ -5,7 +5,7 @@ import { motion, Variants } from 'framer-motion';
 import {
   UserRound, LayoutDashboard, FileText, ArrowRight, LucideIcon,
   UploadCloud, Wand2, Download, KeyRound, ShieldCheck, Rocket,
-  Mail, Gauge, MessagesSquare, Contact,
+  Mail, Gauge,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { Button } from '@/components/ui/Button';
@@ -94,8 +94,6 @@ export default function Home() {
         <FeatureCard icon={FileText} title="Resume Creator" desc="Generate tailored, ATS-safe resumes for any job in seconds." link="/resumes" accent="from-purple-500 to-pink-400" />
         <FeatureCard icon={Mail} title="Cover Letters" desc="Personalized cover letters with tone and length controls." link="/cover-letters" accent="from-pink-500 to-rose-400" />
         <FeatureCard icon={Gauge} title="ATS Checker" desc="Score your profile against a job and see what's missing." link="/ats-checker" accent="from-cyan-500 to-blue-400" />
-        <FeatureCard icon={MessagesSquare} title="Mock Interview" desc="Practice role-specific questions with instant AI feedback." link="/interview" accent="from-amber-500 to-orange-400" />
-        <FeatureCard icon={Contact} title="LinkedIn Optimizer" desc="Turn your profile into a keyword-rich LinkedIn headline & About." link="/linkedin" accent="from-indigo-500 to-purple-400" />
         <FeatureCard icon={UploadCloud} title="Import from LinkedIn" desc="Upload your LinkedIn PDF export and we'll fill your profile." link="/profile" accent="from-sky-500 to-blue-400" />
         <FeatureCard icon={Wand2} title="Bullet Coach" desc="Turn thin bullet points into strong, metric-driven ones with AI." link="/resumes" accent="from-orange-500 to-red-400" />
       </motion.div>

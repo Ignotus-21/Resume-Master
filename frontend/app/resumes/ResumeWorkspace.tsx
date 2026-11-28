@@ -1,11 +1,12 @@
 'use client';
 
 import { useRef, useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import { saveAs } from 'file-saver';
 import {
   Code2, Eye, Download, Loader2, Palette, LayoutGrid, BarChart3,
   Copy, Trash2, RefreshCw, PanelLeftClose, PanelLeftOpen, FileText, Pencil,
-  Check, CloudOff, GitCompareArrows,
+  Check, CloudOff, GitCompareArrows, Mail,
 } from 'lucide-react';
 import type { AutosaveState } from '@/lib/autosave';
 import { useToast } from '@/components/ui/Toast';
@@ -57,6 +58,8 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
   const mainRef = useRef<HTMLDivElement>(null);
 
   const isLatexMode = doc?.mode === 'latex';
+  // The populated job on a tailored resume (absent on a base resume).
+  const linkedJobId = (doc?.job as { _id?: string } | null | undefined)?._id;
   const design = doc?.design || DEFAULT_DESIGN;
   const errorCount = compileErrors.filter((e) => e.severity === 'error').length;
   const warningCount = compileErrors.length - errorCount;
@@ -237,6 +240,12 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
         <button onClick={() => setSidePanel(sidePanel === 'feedback' ? null : 'feedback')} className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm ${sidePanel === 'feedback' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124]'}`} title="JD match analysis">
           <BarChart3 className="h-4 w-4" /> Match
         </button>
+
+        {linkedJobId && (
+          <Link href={`/cover-letters?jobId=${linkedJobId}`} className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm text-[#5f6368] hover:text-[#202124]" title="Write a cover letter for this job">
+            <Mail className="h-4 w-4" /> Cover letter
+          </Link>
+        )}
 
         {/* Download */}
         <div className="relative">

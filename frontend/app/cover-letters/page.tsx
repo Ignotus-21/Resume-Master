@@ -1,5 +1,6 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { Document, Packer, Paragraph } from 'docx';
 import { saveAs } from 'file-saver';
 import { FileText, Sparkles, Trash2, Download, Save } from 'lucide-react';
@@ -9,15 +10,30 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ConfirmModal } from '@/components/ui/Modal';
+import { resolvePreselectedJobId } from '@/lib/jobPreselect';
+import { AiPrivacyNote } from '@/components/AiPrivacyNote';
 
 const TONES = ['Professional', 'Friendly', 'Enthusiastic', 'Formal'];
 const LENGTHS = ['Short', 'Medium', 'Long'];
 
+// useSearchParams() needs a Suspense boundary or the production build fails.
 export default function CoverLettersPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-[#5f6368]">Loading…</div>}>
+      <CoverLettersPageContent />
+    </Suspense>
+  );
+}
+
+function CoverLettersPageContent() {
   const { showToast } = useToast();
+  const requestedJobId = useSearchParams().get('jobId');
   const [jobs, setJobs] = useState<any[]>([]);
   const [letters, setLetters] = useState<any[]>([]);
-  const [selectedJobId, setSelectedJobId] = useState('');
+  // A "Cover letter" link from a job card or the resume workspace arrives as
+  // ?jobId=…. Until the user picks a job themselves, the selection is that
+  // job (once the list has loaded; an id that is not in the list is ignored).
+  const [pickedJobId, setSelectedJobId] = useState<string | null>(null);
   const [tone, setTone] = useState('Professional');
   const [length, setLength] = useState('Medium');
   const [generating, setGenerating] = useState(false);
@@ -33,6 +49,9 @@ export default function CoverLettersPage() {
   useEffect(() => {
     if (active) setEditBody(active.body);
   }, [active]);
+
+
+  const selectedJobId = pickedJobId ?? resolvePreselectedJobId(requestedJobId, jobs);
 
   const fetchJobs = async () => {
     try { setJobs(await apiFetch('/api/jobs')); } catch { /* handled elsewhere */ }
@@ -137,6 +156,7 @@ export default function CoverLettersPage() {
           <Button onClick={handleGenerate} loading={generating}>
             <Sparkles className="h-4 w-4" /> Generate Cover Letter
           </Button>
+          <AiPrivacyNote className="mt-3" />
         </div>
       </Card>
 

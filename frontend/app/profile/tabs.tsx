@@ -1,5 +1,6 @@
 'use client';
 import { Input, TextArea, updateArrayItem, removeItem } from './fields';
+import { AiPrivacyNote } from '@/components/AiPrivacyNote';
 
 // One component per profile tab. Each edits `profile` immutably via
 // setProfile so the page-level autosave effect picks the change up.
@@ -317,6 +318,7 @@ export function ImportTab({
 }) {
   return (
     <div className="space-y-8">
+      <AiPrivacyNote />
       <div className="bg-[#f8f9fa]/50 border border-[#dadce0] p-6 rounded-xl">
          <h3 className="text-lg font-semibold text-[#202124] mb-2">Option 1: Upload Resume (PDF or DOCX)</h3>
          <p className="text-[#5f6368] text-sm mb-4">

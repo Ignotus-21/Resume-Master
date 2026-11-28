@@ -12,8 +12,12 @@ jest.mock('../services/geminiService', () => ({
   generateCoverLetter: jest.fn(),
   generateInterviewQuestions: jest.fn(),
   evaluateInterviewAnswer: jest.fn(),
-  generateLinkedInContent: jest.fn(),
 }));
+// Mock Interview requires the user's own key.
+jest.mock('../middleware/loadGeminiKey', () => (req, _res, next) => {
+  req.geminiApiKey = 'user-key';
+  next();
+});
 jest.mock('../utils/geminiGate', () => ({
   enforceGeminiQuota: jest.fn().mockResolvedValue(null),
 }));

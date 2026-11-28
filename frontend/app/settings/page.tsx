@@ -10,6 +10,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { PageSpinner } from '@/components/ui/Spinner';
 import { ConfirmModal } from '@/components/ui/Modal';
+import { AiPrivacyNote } from '@/components/AiPrivacyNote';
 
 interface Quota {
   usingOwnKey: boolean;
@@ -145,8 +146,12 @@ export default function SettingsPage() {
         )}
 
         <p className="text-[#5f6368] text-sm mb-4">
-          The app ships with a shared Gemini key limited to a small free quota. Add your own key (billed to your Google account) for unlimited AI requests.
+          The app ships with a shared Gemini key limited to a small free quota. Add your own key (billed to your Google account) for unlimited AI requests.{' '}
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" className="text-[#1a73e8] hover:underline">
+            Create a key in Google AI Studio
+          </a>
         </p>
+        <AiPrivacyNote className="mb-4" />
 
         {user.hasOwnKey ? (
           <Button variant="danger" onClick={() => setConfirmRemoveKey(true)}>

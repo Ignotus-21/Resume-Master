@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import {
   FileText, LayoutDashboard, UserRound, Menu, X, Sparkles,
-  Settings, LogOut, LogIn, ChevronDown, Mail, Gauge, MessagesSquare, Contact,
+  Settings, LogOut, LogIn, ChevronDown, Mail, Gauge, MessagesSquare,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 
@@ -18,7 +18,6 @@ const TOOL_LINKS = [
   { href: '/cover-letters', label: 'Cover Letters', icon: Mail },
   { href: '/ats-checker', label: 'ATS Checker', icon: Gauge },
   { href: '/interview', label: 'Mock Interview', icon: MessagesSquare },
-  { href: '/linkedin', label: 'LinkedIn Optimizer', icon: Contact },
   // Analytics moved into Job Tracker (/dashboard) — see AnalyticsView; no
   // longer a separate destination here.
   // '/chat' removed while the general-purpose chatbot is disabled (see

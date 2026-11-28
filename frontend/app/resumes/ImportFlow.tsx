@@ -1,5 +1,6 @@
 'use client';
 import { useRef, useState } from 'react';
+import { AiPrivacyNote } from '@/components/AiPrivacyNote';
 import { UploadCloud, Loader2, Check } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { API_URL, apiJson } from '@/lib/api';
@@ -140,6 +141,7 @@ export function ImportFlow({ onComplete }: { onComplete: () => Promise<void> | v
           </div>
         )}
       </button>
+      <AiPrivacyNote className="mt-3 text-left" />
 
       {parsed && (
         <Modal

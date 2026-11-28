@@ -421,27 +421,6 @@ const evaluateInterviewAnswer = async (question, answer, jobDescription, apiKey,
   });
 };
 
-const generateLinkedInContent = async (masterData, apiKey, req = null) => {
-  const prompt = `
-    You are a LinkedIn personal-branding expert.
-    Using the candidate's profile, write optimized LinkedIn content: a punchy
-    keyword-rich headline (max 220 chars), a first-person "About" section of
-    3-5 short paragraphs, and 5-7 achievement-oriented experience highlights.
-    Do NOT invent facts not present in the profile.
-
-    Candidate Profile: ${JSON.stringify(masterData)}
-  `;
-
-  return generateJson({
-    apiKey,
-    req,
-    service: 'linkedin-optimizer',
-    call: GEMINI_CALLS.linkedin,
-    label: 'linkedin content',
-    parts: [{ text: prompt }],
-  });
-};
-
 module.exports = {
   GEMINI_REQUEST_OPTIONS,
   callGeminiWithRetry,
@@ -455,5 +434,4 @@ module.exports = {
   generateCoverLetter,
   generateInterviewQuestions,
   evaluateInterviewAnswer,
-  generateLinkedInContent,
 };

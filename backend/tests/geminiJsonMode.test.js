@@ -74,12 +74,6 @@ const sixQuestions = () => ({
   questions: ['Q1', 'Q2', 'Q3', 'Q4', 'Q5', 'Q6'],
 });
 
-const validLinkedin = () => ({
-  headline: 'Engineer',
-  about: 'I build things.',
-  experienceHighlights: ['a', 'b', 'c', 'd', 'e'],
-});
-
 const expectAiBadResponse = async (promise, detailPattern) => {
   const err = await promise.then(
     () => { throw new Error('expected the call to reject'); },
@@ -117,7 +111,6 @@ const CALL_TABLE = [
   ['generateCoverLetter', () => gemini.generateCoverLetter({}, 'JD', {}), { body: 'Dear Hiring Manager, ...' }],
   ['generateInterviewQuestions', () => gemini.generateInterviewQuestions('JD', {}), sixQuestions()],
   ['evaluateInterviewAnswer', () => gemini.evaluateInterviewAnswer('Q', 'A', 'JD'), { score: 80, feedback: 'Solid.' }],
-  ['generateLinkedInContent', () => gemini.generateLinkedInContent({}), validLinkedin()],
 ];
 
 describe('wire schemas contain only fields the Gemini API accepts', () => {
@@ -306,14 +299,6 @@ describe('interview calls', () => {
   it('rejects a non-numeric answer score', async () => {
     respondWith({ score: 'high', feedback: 'nice' });
     await expectAiBadResponse(gemini.evaluateInterviewAnswer('q', 'a', 'jd'), /score.*expected number/);
-  });
-});
-
-describe('generateLinkedInContent', () => {
-  it('rejects a response missing experienceHighlights', async () => {
-    const { experienceHighlights, ...rest } = validLinkedin();
-    respondWith(rest);
-    await expectAiBadResponse(gemini.generateLinkedInContent({}), /experienceHighlights.*missing/);
   });
 });
 

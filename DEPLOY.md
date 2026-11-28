@@ -64,8 +64,8 @@ Recommended free/cheap setup:
    **Optional (feature stays off/degraded if unset):**
    | Variable | Effect if unset |
    |---|---|
-   | `GEMINI_MODEL` | Defaults to `gemini-3.5-flash`. Override to pin a different model without a redeploy. |
-   | `SHARED_GEMINI_RATE_WINDOW_HOURS` | Defaults to `6` — the guest/shared-key AI quota window. |
+   | `GEMINI_MODEL` | Defaults to `gemini-3.8-flash`. Override to pin a different model without a redeploy. |
+   | `SHARED_GEMINI_RATE_WINDOW_HOURS` | Defaults to `4` — the guest/shared-key AI quota window. |
    | `GOOGLE_CLIENT_ID` | "Continue with Google" is hidden; email/password auth still works. See the OAuth section. |
    | `RESEND_API_KEY`, `EMAIL_FROM` | Verification/reset emails are logged to the backend console instead of sent — fine for a first deploy, not for real users. |
    | `TURNSTILE_SECRET_KEY` | Signup CAPTCHA is skipped. |

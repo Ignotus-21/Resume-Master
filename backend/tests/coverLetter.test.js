@@ -13,7 +13,6 @@ jest.mock('../services/geminiService', () => ({
   getRecommendations: jest.fn(),
   generateInterviewQuestions: jest.fn(),
   evaluateInterviewAnswer: jest.fn(),
-  generateLinkedInContent: jest.fn(),
 }));
 
 const CoverLetter = require('../models/CoverLetter');

@@ -150,6 +150,16 @@ const checkResumeContent = (content) => {
     : 'resume content is completely empty';
 };
 
+// --- Tailoring patches ---------------------------------------------------------
+
+const BULLET_PATCHES_SCHEMA = arr(obj({
+  id: str('The bullet id exactly as given in the input, e.g. "e0b1"'),
+  text: str('The rewritten bullet text'),
+}));
+
+const checkBulletPatches = (patches) =>
+  patches.every((p) => nonEmpty(p.id)) ? null : 'every bullet patch must have a non-empty id';
+
 // --- One entry per Gemini call ----------------------------------------------
 
 const GEMINI_CALLS = {
@@ -158,19 +168,29 @@ const GEMINI_CALLS = {
     schema: RESUME_CONTENT_SCHEMA,
     check: checkResumeContent,
   },
-  // Paste-a-JD fast path: one call both tailors the resume AND names the job,
-  // so the backend can create the Job record without a second round-trip.
-  resumeContentWithJobMeta: {
+  // Patch-style tailoring (services/resumePatch.js): the model returns only
+  // the bullets it rewrote, addressed by the ids the server assigned. The
+  // per-request limits (how many patches, how long) are added by the caller,
+  // which knows how many bullets it sent.
+  tailorPatch: {
+    thinking: 'heavy',
+    schema: obj({ bulletPatches: BULLET_PATCHES_SCHEMA }),
+    check: (d) => checkBulletPatches(d.bulletPatches),
+  },
+  // Paste-a-JD fast path: the same call also names the job, so the backend
+  // can create the Job record without a second round-trip. A separate entry
+  // because obj() marks every property required.
+  tailorPatchWithJobMeta: {
     thinking: 'heavy',
     schema: obj({
       job: obj({
         role: str('Job title from the job description, e.g. "Senior Backend Engineer"'),
         company: str('Hiring company name, "" if the description never names it'),
       }),
-      resume: RESUME_CONTENT_SCHEMA,
+      bulletPatches: BULLET_PATCHES_SCHEMA,
     }),
     check: (d) =>
-      checkResumeContent(d.resume) ||
+      checkBulletPatches(d.bulletPatches) ||
       (nonEmpty(d.job.role) ? null : 'job.role must be a non-empty string'),
   },
   rewriteBullet: {

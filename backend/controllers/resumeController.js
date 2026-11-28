@@ -9,6 +9,7 @@ const { enforceGeminiQuota } = require('../utils/geminiGate');
 const { MAX_JD_TEXT_LENGTH, capJobDescription } = require('../shared/limits');
 const { validateDesign, TEMPLATE_IDS, DEFAULT_DESIGN, SECTION_KEYS } = require('../shared/resume');
 const { respondError } = require('../utils/aiError');
+const { profileToContent } = require('../services/resumePatch');
 
 // LaTeX is never a stored truth for structured resumes — it's derived here
 // on the way out. Ejected docs (mode 'latex') and unmigrated legacy rows
@@ -31,31 +32,6 @@ const withLatex = (resumeDoc) => {
 const safeTemplateId = (templateId) =>
   TEMPLATE_IDS.includes(templateId) ? templateId : 'sheets';
 
-
-// MasterProfile document -> ResumeContent: user + every IR section, with
-// Mongo bookkeeping (_id/__v/timestamps) stripped so the stored content is a
-// plain IR object, not a snapshot of subdocument internals.
-const stripMongoKeys = (value) => {
-  if (Array.isArray(value)) return value.map(stripMongoKeys);
-  if (value && typeof value === 'object' && !(value instanceof Date)) {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (k === '_id' || k === '__v' || k === 'createdAt' || k === 'updatedAt') continue;
-      out[k] = stripMongoKeys(v);
-    }
-    return out;
-  }
-  return value;
-};
-
-const profileToContent = (profileDoc) => {
-  const profile = profileDoc.toObject ? profileDoc.toObject() : { ...profileDoc };
-  const content = { user: profile.user || {} };
-  for (const key of SECTION_KEYS) {
-    if (profile[key] !== undefined) content[key] = profile[key];
-  }
-  return stripMongoKeys(content);
-};
 
 const profileHasContent = (profileDoc) => {
   const profile = profileDoc.toObject ? profileDoc.toObject() : profileDoc;
@@ -113,16 +89,17 @@ const createResumeForJob = async (req, res) => {
       const quotaRejection = await enforceGeminiQuota(req);
       if (quotaRejection) return res.status(quotaRejection.status).json(quotaRejection.body);
 
-      // Tailor content — Gemini's ONLY job here is JSON -> JSON. LaTeX is
+      // Tailor content: Gemini returns only rewritten bullets, which are
+      // merged into the profile content (services/resumePatch.js). LaTeX is
       // rendered deterministically from the result and never LLM-authored.
-      content = await tailorResume(profile, jobDescription, req.geminiApiKey, req);
+      content = await tailorResume(profileToContent(profile), jobDescription, req.geminiApiKey, req);
       job = savedJob;
       versionName = buildVersionName(savedJob?.company || 'Company', savedJob?.role || 'Role');
     } else if (typeof jdText === 'string' && jdText.trim()) {
       const quotaRejection = await enforceGeminiQuota(req);
       if (quotaRejection) return res.status(quotaRejection.status).json(quotaRejection.body);
 
-      const data = await tailorResumeWithJobMeta(profile, jdText, req.geminiApiKey, req);
+      const data = await tailorResumeWithJobMeta(profileToContent(profile), jdText, req.geminiApiKey, req);
       content = data.resume;
 
       // The Job record exists so downstream features (JD match, cover

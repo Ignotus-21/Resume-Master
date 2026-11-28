@@ -101,9 +101,9 @@ beforeEach(() => {
 // [name, invoke, valid payload] for every structured Gemini call.
 const CALL_TABLE = [
   ['parseResumeData', () => gemini.parseResumeData('resume text'), validResumeContent()],
-  ['tailorResume', () => gemini.tailorResume({}, 'JD'), validResumeContent()],
-  ['tailorResumeWithJobMeta', () => gemini.tailorResumeWithJobMeta({}, 'JD'),
-    { job: { role: 'Engineer', company: 'Acme' }, resume: validResumeContent() }],
+  ['tailorResume', () => gemini.tailorResume(validResumeContent(), 'JD'), { bulletPatches: [] }],
+  ['tailorResumeWithJobMeta', () => gemini.tailorResumeWithJobMeta(validResumeContent(), 'JD'),
+    { job: { role: 'Engineer', company: 'Acme' }, bulletPatches: [] }],
   ['rewriteBullet', () => gemini.rewriteBullet('Did stuff', 'SWE', 'JD'), { rewrites: ['a', 'b', 'c'] }],
   ['suggestTitles', () => gemini.suggestTitles('Engineer', 'JD'), { titles: ['a', 'b', 'c'] }],
   ['bulletCoach (question)', () => gemini.bulletCoach({ bullet: 'Did stuff' }), { question: 'How many?' }],
@@ -178,7 +178,7 @@ describe('every Gemini call requests structured JSON output', () => {
   });
 });
 
-describe('parseResumeData / tailorResume (resume content schema)', () => {
+describe('parseResumeData (resume content schema)', () => {
   it('rejects a section of the wrong type', async () => {
     respondWith({ ...validResumeContent(), experience: { company: 'not an array' } });
     await expectAiBadResponse(gemini.parseResumeData('text'), /experience.*expected array/);
@@ -188,7 +188,7 @@ describe('parseResumeData / tailorResume (resume content schema)', () => {
     const content = validResumeContent();
     delete content.experience[0].company;
     respondWith(content);
-    await expectAiBadResponse(gemini.tailorResume({}, 'JD'), /experience\[0\]\.company.*missing/);
+    await expectAiBadResponse(gemini.parseResumeData('text'), /experience\[0\]\.company.*missing/);
   });
 
   it('rejects structurally valid but completely empty content', async () => {
@@ -198,7 +198,7 @@ describe('parseResumeData / tailorResume (resume content schema)', () => {
     content.education = [];
     content.skills = { languages: [], frameworks: [], tools: [], other: [] };
     respondWith(content);
-    await expectAiBadResponse(gemini.tailorResume({}, 'JD'), /empty/);
+    await expectAiBadResponse(gemini.parseResumeData('text'), /empty/);
   });
 
   it('returns the parsed content object on success', async () => {
@@ -209,32 +209,152 @@ describe('parseResumeData / tailorResume (resume content schema)', () => {
   });
 });
 
-describe('tailorResumeWithJobMeta (paste-a-JD fast path)', () => {
-  it('returns both the job meta and the tailored resume', async () => {
-    respondWith({ job: { role: 'Engineer', company: 'Acme' }, resume: validResumeContent() });
-    const data = await gemini.tailorResumeWithJobMeta({}, 'JD');
-    expect(data.job).toEqual({ role: 'Engineer', company: 'Acme' });
-    expect(data.resume.user.name).toBe('Ada Lovelace');
+// Patch-style tailoring: the model returns only rewritten bullets, addressed
+// by the ids the server put on them (see tests/resumePatch.test.js for the
+// merge rules themselves).
+describe('tailorResume / tailorResumeWithJobMeta (bullet patches)', () => {
+  const content = () => ({
+    ...validResumeContent(),
+    experience: [
+      { ...validResumeContent().experience[0], bulletPoints: ['Built a queue', 'Cut latency 40%'] },
+    ],
+    projects: [
+      { title: 'Engine', techStack: [], description: '', link: '', bulletPoints: ['Computed tables'] },
+    ],
+  });
+  const sentPrompt = () => __generateContent.mock.calls[0][0].contents[0].parts[0].text;
+
+  it('sends experience, projects and skills with an id on every bullet, and no other section', async () => {
+    respondWith({ bulletPatches: [] });
+    await gemini.tailorResume(content(), 'A job description');
+    const prompt = sentPrompt();
+    const sent = JSON.parse(prompt.slice(prompt.indexOf('Resume entries: ') + 16, prompt.indexOf('\n\n    Job Description:')));
+    expect(Object.keys(sent).sort()).toEqual(['experience', 'projects', 'skills']);
+    expect(sent.experience[0].bulletPoints).toEqual([
+      { id: 'e0b0', text: 'Built a queue' },
+      { id: 'e0b1', text: 'Cut latency 40%' },
+    ]);
+    expect(sent.projects[0].bulletPoints).toEqual([{ id: 'p0b0', text: 'Computed tables' }]);
+    expect(prompt).toContain('A job description');
+    expect(prompt).not.toContain('ada@example.com');
   });
 
-  it('rejects a response with an empty job role', async () => {
-    respondWith({ job: { role: '  ', company: 'Acme' }, resume: validResumeContent() });
-    await expectAiBadResponse(gemini.tailorResumeWithJobMeta({}, 'JD'), /job\.role/);
+  it('uses the tailorPatch schema, not the whole-resume schema', async () => {
+    respondWith({ bulletPatches: [] });
+    await gemini.tailorResume(content(), 'JD');
+    const schema = __generateContent.mock.calls[0][0].config.responseSchema;
+    expect(Object.keys(schema.properties)).toEqual(['bulletPatches']);
+    expect(Object.keys(schema.properties.bulletPatches.items.properties)).toEqual(['id', 'text']);
   });
 
-  it('rejects a bare resume payload missing the job wrapper', async () => {
+  it('returns the full content with only the patched bullets changed', async () => {
+    respondWith({ bulletPatches: [{ id: 'e0b1', text: 'Reduced p99 latency 40% on the payments path' }] });
+    const input = content();
+    const out = await gemini.tailorResume(input, 'JD');
+    expect(out.experience[0].bulletPoints).toEqual(['Built a queue', 'Reduced p99 latency 40% on the payments path']);
+    const expected = content();
+    expected.experience[0].bulletPoints[1] = 'Reduced p99 latency 40% on the payments path';
+    expect(out).toEqual(expected);
+    // The caller's object is untouched.
+    expect(input).toEqual(content());
+  });
+
+  it('an empty patch list is a valid answer: the content comes back unchanged', async () => {
+    respondWith({ bulletPatches: [] });
+    await expect(gemini.tailorResume(content(), 'JD')).resolves.toEqual(content());
+  });
+
+  it('rejects more patches than bullets were sent', async () => {
+    respondWith({ bulletPatches: [
+      { id: 'e0b0', text: 'a' }, { id: 'e0b1', text: 'b' }, { id: 'p0b0', text: 'c' }, { id: 'e0b0', text: 'd' },
+    ] });
+    await expectAiBadResponse(gemini.tailorResume(content(), 'JD'), /4 items but only 3 bullets were sent/);
+  });
+
+  it('rejects a patch longer than 500 characters', async () => {
+    respondWith({ bulletPatches: [{ id: 'e0b0', text: 'x'.repeat(501) }] });
+    await expectAiBadResponse(gemini.tailorResume(content(), 'JD'), /longer than 500 characters/);
+  });
+
+  it('accepts a 500-character patch', async () => {
+    respondWith({ bulletPatches: [{ id: 'e0b0', text: 'x'.repeat(500) }] });
+    const out = await gemini.tailorResume(content(), 'JD');
+    expect(out.experience[0].bulletPoints[0]).toHaveLength(500);
+  });
+
+  it('allows up to twice the longest bullet sent when the user writes long bullets', async () => {
+    const long = content();
+    long.experience[0].bulletPoints[0] = 'y'.repeat(400);
+    respondWith({ bulletPatches: [{ id: 'e0b0', text: 'x'.repeat(800) }] });
+    await expect(gemini.tailorResume(long, 'JD')).resolves.toBeTruthy();
+    respondWith({ bulletPatches: [{ id: 'e0b0', text: 'x'.repeat(801) }] });
+    await expectAiBadResponse(gemini.tailorResume(long, 'JD'), /longer than 800 characters/);
+  });
+
+  it('rejects a patch with an empty id', async () => {
+    respondWith({ bulletPatches: [{ id: ' ', text: 'something' }] });
+    await expectAiBadResponse(gemini.tailorResume(content(), 'JD'), /non-empty id/);
+  });
+
+  it('rejects a whole-resume payload (the old contract)', async () => {
     respondWith(validResumeContent());
-    await expectAiBadResponse(gemini.tailorResumeWithJobMeta({}, 'JD'), /missing required property/);
+    await expectAiBadResponse(gemini.tailorResume(content(), 'JD'), /bulletPatches: missing required property/);
   });
 
-  it('rejects empty tailored content even when the job meta is fine', async () => {
-    const content = validResumeContent();
-    content.user.name = '';
-    content.experience = [];
-    content.education = [];
-    content.skills = { languages: [], frameworks: [], tools: [], other: [] };
-    respondWith({ job: { role: 'Engineer', company: 'Acme' }, resume: content });
-    await expectAiBadResponse(gemini.tailorResumeWithJobMeta({}, 'JD'), /empty/);
+  it('a profile with no bullets makes no Gemini call on the saved-job path and gives the reservation back', async () => {
+    const noBullets = { ...validResumeContent(), experience: [], projects: [] };
+    const req = { user: { id: 'u1' }, quotaReserved: true };
+    const out = await gemini.tailorResume(noBullets, 'JD', null, req);
+    expect(__generateContent).not.toHaveBeenCalled();
+    expect(out).toEqual(noBullets);
+    expect(refundReservation).toHaveBeenCalledWith(req);
+    expect(trackUsage).not.toHaveBeenCalled();
+  });
+
+  describe('with job meta (paste-a-JD fast path)', () => {
+    it('returns both the job meta and the merged resume', async () => {
+      respondWith({ job: { role: 'Engineer', company: 'Acme' }, bulletPatches: [{ id: 'p0b0', text: 'Computed 31-digit tables' }] });
+      const data = await gemini.tailorResumeWithJobMeta(content(), 'JD');
+      expect(data.job).toEqual({ role: 'Engineer', company: 'Acme' });
+      expect(data.resume.projects[0].bulletPoints).toEqual(['Computed 31-digit tables']);
+      expect(data.resume.user.name).toBe('Ada Lovelace');
+      const schema = __generateContent.mock.calls[0][0].config.responseSchema;
+      expect(Object.keys(schema.properties).sort()).toEqual(['bulletPatches', 'job']);
+      expect(sentPrompt()).toMatch(/Name the job/);
+    });
+
+    it('rejects a response with an empty job role', async () => {
+      respondWith({ job: { role: '  ', company: 'Acme' }, bulletPatches: [] });
+      await expectAiBadResponse(gemini.tailorResumeWithJobMeta(content(), 'JD'), /job\.role/);
+    });
+
+    it('rejects a payload missing the job wrapper', async () => {
+      respondWith({ bulletPatches: [] });
+      await expectAiBadResponse(gemini.tailorResumeWithJobMeta(content(), 'JD'), /missing required property/);
+    });
+
+    it('still calls Gemini for a profile with no bullets, because the job name comes from the call', async () => {
+      const noBullets = { ...validResumeContent(), experience: [], projects: [] };
+      respondWith({ job: { role: 'Analyst', company: '' }, bulletPatches: [] });
+      const data = await gemini.tailorResumeWithJobMeta(noBullets, 'JD');
+      expect(__generateContent).toHaveBeenCalledTimes(1);
+      expect(data.job.role).toBe('Analyst');
+      expect(data.resume).toEqual(noBullets);
+    });
+
+    it('a profile with no bullets cannot receive patches', async () => {
+      const noBullets = { ...validResumeContent(), experience: [], projects: [] };
+      respondWith({ job: { role: 'Analyst', company: '' }, bulletPatches: [{ id: 'e0b0', text: 'made up' }] });
+      await expectAiBadResponse(gemini.tailorResumeWithJobMeta(noBullets, 'JD'), /1 items but only 0 bullets were sent/);
+    });
+  });
+
+  it('the old whole-resume-with-job schema is gone; resume import keeps its schema', () => {
+    const { GEMINI_CALLS } = require('../services/geminiSchemas');
+    expect(GEMINI_CALLS).not.toHaveProperty('resumeContentWithJobMeta');
+    expect(GEMINI_CALLS).toHaveProperty('resumeContent');
+    expect(GEMINI_CALLS).toHaveProperty('tailorPatch');
+    expect(GEMINI_CALLS).toHaveProperty('tailorPatchWithJobMeta');
   });
 });
 

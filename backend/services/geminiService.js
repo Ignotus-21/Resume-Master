@@ -3,6 +3,7 @@ const { refundReservation } = require('./quotaService');
 const { GoogleGenAI } = require("@google/genai");
 const { AiError } = require('../utils/aiError');
 const { GEMINI_CALLS, parseAndValidate } = require('./geminiSchemas');
+const { buildTailorInput, applyTailorPatch } = require('./resumePatch');
 
 const MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
@@ -258,60 +259,86 @@ const parseResumeData = async (input, apiKey, req = null) => {
   });
 };
 
-const tailorResume = async (masterData, jobDescription, apiKey, req = null) => {
-  const prompt = `
+// --- Tailoring ----------------------------------------------------------------
+// Patch-style (see services/resumePatch.js): the model sees the experience and
+// project entries with an id on every bullet and returns only the bullets it
+// rewrote. Both functions take ResumeContent (profileToContent(profile)) and
+// return the same shapes as before: the full content, and { job, resume }.
+
+// A rewritten bullet may be at most this long, or twice the longest bullet
+// that was sent if the user's own bullets are longer than that.
+const MAX_PATCH_TEXT_LENGTH = 500;
+
+const buildTailorPrompt = ({ promptContent, jobDescription, maxTextLength, withJobMeta }) => `
     You are an ATS Resume Optimizer.
-    I have a Master Resume Data (JSON) and a Job Description.
+    I have the experience and project entries of a resume (JSON) and a Job Description.
+    Every bullet point is given as { "id", "text" }. 'skills' is included for context only.
 
     CRITICAL INSTRUCTIONS:
-    1. **INCLUDE ALL SECTIONS**: You MUST include 'skills', 'certificates', 'achievements', 'projects', 'education', 'experience' if present in the master data.
-    2. **DO NOT DROP SKILLS**: Include ALL technical skills from the master profile. Do not filter them out.
-    3. **DO NOT DROP CERTIFICATES**: Include all certificates.
-    4. **Tailor Descriptions**: Rewrite bullet points in 'experience' and 'projects' to highlight keywords from the Job Description.
+    1. **Tailor Descriptions**: Rewrite bullet points in 'experience' and 'projects' to highlight keywords from the Job Description.
+    2. **Stay truthful**: Never invent metrics, tools, employers or scope that the entry does not state or clearly imply.
+    3. **Return only what you changed**: In 'bulletPatches', return one item for each bullet you rewrote: its "id" exactly as given, and the new "text". Leave out bullets you did not change.
+    4. **Bullets only**: Do not add, remove, merge or reorder bullets. Do not return skills or any other section. Each "text" is one bullet of plain text, at most ${maxTextLength} characters.${withJobMeta ? `
+    5. **Name the job**: In 'job', report the job title and company name stated in the Job Description. Use "" for the company if it is never named; never invent one.` : ''}
 
-    Master Resume: ${JSON.stringify(masterData)}
+    Resume entries: ${JSON.stringify(promptContent)}
 
     Job Description: ${jobDescription}
   `;
 
-  return generateJson({
+// The static schema check plus the limits that depend on what was sent.
+const tailorCallFor = (baseCall, { bulletCount, maxTextLength }) => ({
+  ...baseCall,
+  check: (d) =>
+    baseCall.check(d) ||
+    (d.bulletPatches.length > bulletCount
+      ? `bulletPatches has ${d.bulletPatches.length} items but only ${bulletCount} bullets were sent`
+      : null) ||
+    (d.bulletPatches.every((p) => p.text.length <= maxTextLength)
+      ? null
+      : `a bullet patch is longer than ${maxTextLength} characters`),
+});
+
+const tailorResume = async (content, jobDescription, apiKey, req = null) => {
+  const input = buildTailorInput(content);
+  if (input.bulletCount === 0) {
+    // Nothing the model could rewrite: no call, and the reservation the
+    // controller took for this request is given back.
+    if (req) await refundReservation(req).catch(() => {});
+    return applyTailorPatch(content, [], input.idMap, () => {});
+  }
+  const maxTextLength = Math.max(MAX_PATCH_TEXT_LENGTH, input.longestBullet * 2);
+  const data = await generateJson({
     apiKey,
     req,
     service: 'resume-tailor',
-    call: GEMINI_CALLS.resumeContent,
+    call: tailorCallFor(GEMINI_CALLS.tailorPatch, { bulletCount: input.bulletCount, maxTextLength }),
     label: 'resume tailor',
-    parts: [{ text: prompt }],
+    parts: [{ text: buildTailorPrompt({ promptContent: input.promptContent, jobDescription, maxTextLength, withJobMeta: false }) }],
   });
+  return applyTailorPatch(content, data.bulletPatches, input.idMap);
 };
 
 // Paste-a-JD fast path: same tailoring as tailorResume, but the response also
 // carries the job's role/company so the caller can create the Job record
 // without a second Gemini call. Returns { job: { role, company }, resume }.
-const tailorResumeWithJobMeta = async (masterData, jobDescription, apiKey, req = null) => {
-  const prompt = `
-    You are an ATS Resume Optimizer.
-    I have a Master Resume Data (JSON) and a Job Description.
-
-    CRITICAL INSTRUCTIONS:
-    1. **INCLUDE ALL SECTIONS**: You MUST include 'skills', 'certificates', 'achievements', 'projects', 'education', 'experience' if present in the master data.
-    2. **DO NOT DROP SKILLS**: Include ALL technical skills from the master profile. Do not filter them out.
-    3. **DO NOT DROP CERTIFICATES**: Include all certificates.
-    4. **Tailor Descriptions**: Rewrite bullet points in 'experience' and 'projects' to highlight keywords from the Job Description.
-    5. **Name the job**: In 'job', report the job title and company name stated in the Job Description. Use "" for the company if it is never named; never invent one.
-
-    Master Resume: ${JSON.stringify(masterData)}
-
-    Job Description: ${jobDescription}
-  `;
-
-  return generateJson({
+// Called even when the profile has no bullets, because the job's role and
+// company come from this call.
+const tailorResumeWithJobMeta = async (content, jobDescription, apiKey, req = null) => {
+  const input = buildTailorInput(content);
+  const maxTextLength = Math.max(MAX_PATCH_TEXT_LENGTH, input.longestBullet * 2);
+  const data = await generateJson({
     apiKey,
     req,
     service: 'resume-tailor',
-    call: GEMINI_CALLS.resumeContentWithJobMeta,
+    call: tailorCallFor(GEMINI_CALLS.tailorPatchWithJobMeta, { bulletCount: input.bulletCount, maxTextLength }),
     label: 'resume tailor with job meta',
-    parts: [{ text: prompt }],
+    parts: [{ text: buildTailorPrompt({ promptContent: input.promptContent, jobDescription, maxTextLength, withJobMeta: true }) }],
   });
+  return {
+    job: data.job,
+    resume: applyTailorPatch(content, data.bulletPatches, input.idMap, input.bulletCount === 0 ? () => {} : undefined),
+  };
 };
 
 // v2 invariant: Gemini NEVER emits LaTeX. It does JSON->JSON content

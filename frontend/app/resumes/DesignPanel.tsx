@@ -5,6 +5,7 @@ import {
   FONTS, FONT_SIZES, SECTION_SPACINGS, HEADER_STYLES, BULLET_CHARS,
   DATE_FORMATS, LINK_STYLES, atsLint,
 } from '@/lib/resumeSchema';
+import { isTight, tightenPatch } from '@/lib/designPresets';
 
 // Every DesignTokens field, live: each change re-renders + recompiles
 // (debounced in useWorkspace; the backend compile cache makes repeat states
@@ -19,6 +20,7 @@ export function DesignPanel({ design, setDesign }: {
   setDesign: (patch: Partial<DesignTokens>) => void;
 }) {
   const warnings = atsLint(design);
+  const tight = isTight(design);
 
   return (
     <div className="p-4 space-y-3 text-sm">
@@ -37,6 +39,16 @@ export function DesignPanel({ design, setDesign }: {
           {FONT_SIZES.map((s) => <option key={s} value={s}>{s}pt</option>)}
         </select>
       </div>
+
+      <button
+        type="button"
+        disabled={tight}
+        onClick={() => setDesign(tightenPatch(design))}
+        className="w-full px-3 py-1.5 rounded-lg border border-[#dadce0] bg-[#f8f9fa] text-xs font-medium text-[#202124] hover:bg-[#f1f3f4] transition disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-[#f8f9fa]"
+        title="Set margins to 0.50in (or keep narrower), line spacing to 0.90, and section spacing to tight"
+      >
+        {tight ? 'Spacing is tight' : 'Tighten spacing'}
+      </button>
 
       <div className={rowCls}>
         <span className={labelCls}>Margins ({design.margin.toFixed(2)}in)</span>

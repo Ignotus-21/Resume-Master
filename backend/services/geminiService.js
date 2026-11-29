@@ -4,6 +4,10 @@ const { GoogleGenAI } = require("@google/genai");
 const { AiError } = require('../utils/aiError');
 const { GEMINI_CALLS, parseAndValidate } = require('./geminiSchemas');
 const { buildTailorInput, applyTailorPatch } = require('./resumePatch');
+const { KEYWORD_INPUT_CHARS } = require('./jobKeywords');
+const { ADVICE_TEXT_CHARS, ADVICE_JD_CHARS } = require('../shared/limits');
+
+const MAX_ADVICE_ITEMS = 6;
 
 const MODEL_NAME = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
@@ -178,6 +182,7 @@ const generateJson = async ({ apiKey, req, service, call, label, parts }) => {
         responseSchema: call.schema,
         abortSignal: signal,
         ...(withThinking ? { thinkingConfig: THINKING_CONFIGS[call.thinking] } : {}),
+        ...(withThinking && call.maxOutputTokens ? { maxOutputTokens: call.maxOutputTokens } : {}),
       },
     }));
     let response;
@@ -278,7 +283,7 @@ const buildTailorPrompt = ({ promptContent, jobDescription, maxTextLength, withJ
     1. **Tailor Descriptions**: Rewrite bullet points in 'experience' and 'projects' to highlight keywords from the Job Description.
     2. **Stay truthful**: Never invent metrics, tools, employers or scope that the entry does not state or clearly imply.
     3. **Return only what you changed**: In 'bulletPatches', return one item for each bullet you rewrote: its "id" exactly as given, and the new "text". Leave out bullets you did not change.
-    4. **Bullets only**: Do not add, remove, merge or reorder bullets. Do not return skills or any other section. Each "text" is one bullet of plain text, at most ${maxTextLength} characters.${withJobMeta ? `
+    4. **Bullets only**: Do not add, remove, merge or reorder bullets. Do not return skills or any other section. Each "text" is one bullet of plain text, at most ${maxTextLength} characters. Keep each bullet between 8 and 30 words.${withJobMeta ? `
     5. **Name the job**: In 'job', report the job title and company name stated in the Job Description. Use "" for the company if it is never named; never invent one.` : ''}
 
     Resume entries: ${JSON.stringify(promptContent)}
@@ -451,6 +456,75 @@ const getRecommendations = async (masterData, jobDescription, apiKey, req = null
   });
 };
 
+const extractJobKeywords = async (jdText, apiKey, req = null) => {
+  const clippedJd = String(jdText || '').slice(0, KEYWORD_INPUT_CHARS);
+  const prompt = `
+    You are a technical recruiter extracting concrete keywords from a job description.
+
+    RULES:
+    1. Extract up to 25 concrete skills, tools, technologies, frameworks, languages, platforms, or qualifications explicitly stated in the job description.
+    2. Use the exact spelling from the job description for each "term" so it matches the text verbatim.
+    3. Mark each "priority" as "must" (required / core qualification) or "nice" (preferred / bonus / plus).
+    4. For "aliases", list up to 4 alternative names specific to this job description for the exact same technology (never a broader category); use [] when none apply.
+    5. Exclude generic soft skills or filler phrases (such as "team player", "fast-paced environment", "strong communication", "self-starter").
+
+    Job Description:
+    ${clippedJd}
+  `;
+
+  return generateJson({
+    apiKey,
+    req,
+    service: 'job-keywords',
+    call: GEMINI_CALLS.jobKeywords,
+    label: 'job keywords',
+    parts: [{ text: prompt }],
+  });
+};
+
+const getResumeAdvice = async (
+  { resumeText, jobDescription, foundKeywords = [], missingKeywords = [] },
+  apiKey,
+  req = null
+) => {
+  const clippedResume = String(resumeText || '').slice(0, ADVICE_TEXT_CHARS);
+  const clippedJd = String(jobDescription || '').slice(0, ADVICE_JD_CHARS);
+  const prompt = `
+    You are an expert Career Coach reviewing a candidate's resume against a target job description.
+
+    RULES:
+    1. Produce a concise fitSummary, plus up to 6 strengths, up to 6 gaps, and up to 6 concrete improvements.
+    2. NEVER include any numeric score, rating, or percentage (such as "75%", "8/10", or "match score") anywhere in your response.
+    3. Ground every strength and improvement in the candidate's actual experience shown in the resume. NEVER invent roles, tools, employers, or metrics.
+    4. The keywords listed under "Found keywords" are ALREADY present on the resume — NEVER call any of them missing.
+    5. Focus "gaps" and "improvements" on meaningful missing requirements from the job description and specific ways to sharpen existing bullets.
+
+    Job Description:
+    ${clippedJd}
+
+    Resume:
+    ${clippedResume}
+
+    Found keywords (already on the resume): ${foundKeywords.length ? foundKeywords.join(', ') : '(none provided)'}
+    Missing keywords (not found on the resume): ${missingKeywords.length ? missingKeywords.join(', ') : '(none provided)'}
+  `;
+
+  const data = await generateJson({
+    apiKey,
+    req,
+    service: 'resume-advice',
+    call: GEMINI_CALLS.resumeAdvice,
+    label: 'resume advice',
+    parts: [{ text: prompt }],
+  });
+  return {
+    fitSummary: data.fitSummary.trim(),
+    strengths: data.strengths.slice(0, MAX_ADVICE_ITEMS),
+    gaps: data.gaps.slice(0, MAX_ADVICE_ITEMS),
+    improvements: data.improvements.slice(0, MAX_ADVICE_ITEMS),
+  };
+};
+
 const generateCoverLetter = async (masterData, jobDescription, options, apiKey, req = null) => {
   const tone = options?.tone || 'Professional';
   const length = options?.length || 'Medium';
@@ -540,6 +614,10 @@ module.exports = {
   suggestTitles,
   bulletCoach,
   getRecommendations,
+  extractJobKeywords,
+  getResumeAdvice,
+  ADVICE_JD_CHARS,
+  ADVICE_TEXT_CHARS,
   generateCoverLetter,
   generateInterviewQuestions,
   evaluateInterviewAnswer,

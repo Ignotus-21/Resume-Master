@@ -1,5 +1,8 @@
+const mongoose = require('mongoose');
+const Job = require('../models/Job');
 const { enforceGeminiQuota } = require('../utils/geminiGate');
 const { respondError } = require('../utils/aiError');
+const { sanitiseTerms, saveKeywords, MIN_STORED_KEYWORDS } = require('../services/jobKeywords');
 
 // --- v2 content operations: JSON in, JSON out. Never LaTeX. -----------------
 
@@ -75,4 +78,86 @@ const bulletCoachHandler = async (req, res) => {
   }
 };
 
-module.exports = { rewriteBulletHandler, suggestTitlesHandler, bulletCoachHandler };
+const jobKeywordsHandler = async (req, res) => {
+  const { jobId, jdText, refresh } = req.body || {};
+  const hasJobId = jobId !== undefined;
+  const hasJdText = jdText !== undefined;
+
+  if (
+    hasJobId === hasJdText ||
+    (hasJobId && typeof jobId !== 'string') ||
+    (hasJdText && typeof jdText !== 'string')
+  ) {
+    return res.status(400).json({ message: 'Provide either jobId or jdText' });
+  }
+  if (refresh !== undefined && typeof refresh !== 'boolean') {
+    return res.status(400).json({ message: 'refresh must be a boolean' });
+  }
+
+  try {
+    let job = null;
+    let sourceJd = jdText;
+
+    if (hasJobId) {
+      if (!mongoose.Types.ObjectId.isValid(jobId)) {
+        return res.status(404).json({ message: 'Job not found' });
+      }
+      job = await Job.findOne({ _id: jobId, owner: req.identity });
+      if (!job) {
+        return res.status(404).json({ message: 'Job not found' });
+      }
+      if (!(job.jdText || '').trim()) {
+        return res.status(400).json({
+          code: 'NO_DESCRIPTION',
+          message: 'Add the job description first.',
+        });
+      }
+      if (
+        !refresh &&
+        Array.isArray(job.keywordMeta?.terms) &&
+        job.keywordMeta.terms.length >= MIN_STORED_KEYWORDS
+      ) {
+        return res.json({ keywordMeta: { terms: job.keywordMeta.terms } });
+      }
+      sourceJd = job.jdText;
+    } else {
+      if (!jdText.trim()) {
+        return res.status(400).json({ message: 'Job description is required' });
+      }
+      if (jdText.length > MAX_JD_LENGTH) {
+        return res.status(400).json({ message: 'Job description is too long' });
+      }
+    }
+
+    const quotaRejection = await enforceGeminiQuota(req);
+    if (quotaRejection) return res.status(quotaRejection.status).json(quotaRejection.body);
+
+    const { extractJobKeywords } = require('../services/geminiService');
+    const data = await extractJobKeywords(sourceJd, req.geminiApiKey, req);
+    const terms = sanitiseTerms(data.terms);
+
+    if (hasJobId) {
+      const saved = await saveKeywords(job._id, req.identity, job.jdText, terms);
+      if (!saved) {
+        return res.status(404).json({ message: 'Job not found' });
+      }
+      return res.json({
+        keywordMeta: Array.isArray(saved.keywordMeta?.terms)
+          ? { terms: saved.keywordMeta.terms }
+          : null,
+      });
+    }
+
+    return res.json({ keywordMeta: { terms } });
+  } catch (error) {
+    console.error('AI error:', error);
+    respondError(res, error);
+  }
+};
+
+module.exports = {
+  rewriteBulletHandler,
+  suggestTitlesHandler,
+  bulletCoachHandler,
+  jobKeywordsHandler,
+};

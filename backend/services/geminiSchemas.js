@@ -19,6 +19,11 @@ const str = (description) => ({
   type: SchemaType.STRING,
   ...(description ? { description } : {}),
 });
+const enumStr = (values, description) => ({
+  type: SchemaType.STRING,
+  enum: values,
+  ...(description ? { description } : {}),
+});
 const num = (description) => ({
   type: SchemaType.NUMBER,
   ...(description ? { description } : {}),
@@ -258,6 +263,29 @@ const GEMINI_CALLS = {
     }),
     check: (d) => (nonEmpty(d.body) ? null : 'body must be a non-empty string'),
   },
+  jobKeywords: {
+    thinking: 'micro',
+    maxOutputTokens: 1536,
+    schema: obj({
+      terms: arr(obj({
+        term: str('Concrete skill, tool, technology, or qualification stated in the job description'),
+        aliases: arr(str('Alternative name specific to this job description for the exact same technology'), { maxItems: 4 }),
+        priority: enumStr(['must', 'nice'], '"must" for required qualifications, "nice" for preferred/bonus'),
+      }), { maxItems: 25 }),
+    }),
+    check: () => null,
+  },
+  resumeAdvice: {
+    thinking: 'micro',
+    maxOutputTokens: 1280,
+    schema: obj({
+      fitSummary: str('Concise summary of fit between the resume and job description; never include a score or percentage'),
+      strengths: arr(str('Specific strength grounded in the resume')),
+      gaps: arr(str('Specific gap relative to the job description without calling found keywords missing')),
+      improvements: arr(str('Concrete improvement grounded in existing experience without inventing facts')),
+    }),
+    check: (d) => (nonEmpty(d.fitSummary) ? null : 'fitSummary must be a non-empty string'),
+  },
 };
 
 // Every call names how much model "thinking" it gets: 'micro' for short
@@ -268,6 +296,9 @@ const THINKING_LEVELS = ['micro', 'heavy'];
 for (const [name, call] of Object.entries(GEMINI_CALLS)) {
   if (!THINKING_LEVELS.includes(call.thinking)) {
     throw new Error(`GEMINI_CALLS.${name} must set thinking to one of: ${THINKING_LEVELS.join(', ')}`);
+  }
+  if (call.maxOutputTokens !== undefined && (!Number.isInteger(call.maxOutputTokens) || call.maxOutputTokens <= 0)) {
+    throw new Error(`GEMINI_CALLS.${name} maxOutputTokens must be a positive integer`);
   }
 }
 

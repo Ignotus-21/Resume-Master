@@ -20,6 +20,8 @@ const SERVICE_COLORS: Record<string, string> = {
   'cover-letter': 'bg-[#9333ea]',
   'interview-prep': 'bg-[#e77c40]',
   'linkedin-optimizer': 'bg-[#e52592]',
+  'job-keywords': 'bg-[#3f51b5]',
+  'resume-advice': 'bg-[#0d9488]',
   other: 'bg-[#5f6368]',
 };
 
@@ -31,6 +33,8 @@ const SERVICE_LABELS: Record<string, { label: string, icon: any }> = {
   'cover-letter': { label: 'Cover Letter', icon: Briefcase },
   'interview-prep': { label: 'Interview Prep', icon: Briefcase },
   'linkedin-optimizer': { label: 'LinkedIn Optimizer', icon: Briefcase },
+  'job-keywords': { label: 'Job Keywords', icon: BarChart3 },
+  'resume-advice': { label: 'Resume Advice', icon: FileText },
   other: { label: 'Other', icon: Server },
 };
 

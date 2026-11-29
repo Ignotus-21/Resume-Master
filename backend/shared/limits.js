@@ -7,6 +7,10 @@ const MAX_JD_TEXT_LENGTH = 20000;
 // Longest mock-interview answer accepted, in characters (after trimming).
 const MAX_ANSWER_LENGTH = 5000;
 
+// Longest resume text and job description slice sent for written resume advice.
+const ADVICE_TEXT_CHARS = 12000;
+const ADVICE_JD_CHARS = 8000;
+
 // Caps a job description that is about to be sent to Gemini.
 //
 // The controllers resolve the description from a saved Job when a job id is
@@ -26,4 +30,11 @@ const capJobDescription = (text) =>
 // size. Handlers reject it with 400 before reserving quota.
 const isJobDescriptionText = (value) => typeof value === 'string';
 
-module.exports = { MAX_JD_TEXT_LENGTH, MAX_ANSWER_LENGTH, capJobDescription, isJobDescriptionText };
+module.exports = {
+  MAX_JD_TEXT_LENGTH,
+  MAX_ANSWER_LENGTH,
+  ADVICE_TEXT_CHARS,
+  ADVICE_JD_CHARS,
+  capJobDescription,
+  isJobDescriptionText,
+};

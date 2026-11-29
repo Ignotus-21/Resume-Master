@@ -1,12 +1,20 @@
+const mongoose = require('mongoose');
 const Resume = require('../models/Resume');
 const MasterProfile = require('../models/MasterProfile');
 const Job = require('../models/Job');
-const { tailorResume, tailorResumeWithJobMeta, getRecommendations } = require('../services/geminiService');
+const { tailorResume, tailorResumeWithJobMeta, getRecommendations, getResumeAdvice } = require('../services/geminiService');
+const { MAX_TERMS, MAX_TERM_CHARS } = require('../services/jobKeywords');
 const { compileLatex } = require('../services/latexService');
 const { render } = require('../services/latex/render');
 const compileCache = require('../services/compileCache');
 const { enforceGeminiQuota } = require('../utils/geminiGate');
-const { MAX_JD_TEXT_LENGTH, capJobDescription, isJobDescriptionText } = require('../shared/limits');
+const {
+  MAX_JD_TEXT_LENGTH,
+  ADVICE_TEXT_CHARS,
+  ADVICE_JD_CHARS,
+  capJobDescription,
+  isJobDescriptionText,
+} = require('../shared/limits');
 const { validateDesign, TEMPLATE_IDS, DEFAULT_DESIGN, SECTION_KEYS } = require('../shared/resume');
 const { respondError } = require('../utils/aiError');
 const { profileToContent } = require('../services/resumePatch');
@@ -290,8 +298,97 @@ const deleteResume = async (req, res) => {
   }
 };
 
+const parseAdviceKeywords = (value, fieldName) => {
+  if (value === undefined) return { ok: true, items: [] };
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) {
+    return { ok: false, message: `${fieldName} must be an array of strings` };
+  }
+  const items = value
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s.length <= MAX_TERM_CHARS)
+    .slice(0, MAX_TERMS);
+  return { ok: true, items };
+};
+
 const getResumeFeedback = async (req, res) => {
-  const { jobId, jdText } = req.body;
+  const { jobId, jdText, source, foundKeywords, missingKeywords } = req.body || {};
+
+  if (source !== undefined) {
+    if (!source || typeof source !== 'object' || Array.isArray(source) || source.type !== 'text') {
+      return res.status(400).json({ message: 'source must be { type: "text", text }' });
+    }
+    if (typeof source.text !== 'string' || !source.text.trim()) {
+      return res.status(400).json({ message: 'Resume text is required' });
+    }
+    if (source.text.length > ADVICE_TEXT_CHARS) {
+      return res.status(400).json({ message: 'Resume text is too long' });
+    }
+
+    const parsedFound = parseAdviceKeywords(foundKeywords, 'foundKeywords');
+    if (!parsedFound.ok) return res.status(400).json({ message: parsedFound.message });
+    const parsedMissing = parseAdviceKeywords(missingKeywords, 'missingKeywords');
+    if (!parsedMissing.ok) return res.status(400).json({ message: parsedMissing.message });
+
+    try {
+      let jobDescription;
+      if (jobId !== undefined) {
+        if (typeof jobId !== 'string') {
+          return res.status(400).json({ message: 'jobId must be a string' });
+        }
+        if (!mongoose.Types.ObjectId.isValid(jobId)) {
+          return res.status(404).json({ message: 'Job not found' });
+        }
+        const job = await Job.findOne({ _id: jobId, owner: req.identity });
+        if (!job) return res.status(404).json({ message: 'Job not found' });
+        if (!(job.jdText || '').trim()) {
+          return res.status(400).json({
+            code: 'NO_DESCRIPTION',
+            message: 'Add the job description first.',
+          });
+        }
+        jobDescription = job.jdText.slice(0, ADVICE_JD_CHARS);
+      } else {
+        if (jdText === undefined) {
+          return res.status(400).json({
+            code: 'NO_DESCRIPTION',
+            message: 'Add the job description first.',
+          });
+        }
+        if (!isJobDescriptionText(jdText)) {
+          return res.status(400).json({ message: 'Job description must be text' });
+        }
+        if (!jdText.trim()) {
+          return res.status(400).json({
+            code: 'NO_DESCRIPTION',
+            message: 'Add the job description first.',
+          });
+        }
+        if (jdText.length > MAX_JD_TEXT_LENGTH) {
+          return res.status(400).json({ message: 'Job description is too long' });
+        }
+        jobDescription = jdText.slice(0, ADVICE_JD_CHARS);
+      }
+
+      const quotaRejection = await enforceGeminiQuota(req);
+      if (quotaRejection) return res.status(quotaRejection.status).json(quotaRejection.body);
+
+      const advice = await getResumeAdvice(
+        {
+          resumeText: source.text,
+          jobDescription,
+          foundKeywords: parsedFound.items,
+          missingKeywords: parsedMissing.items,
+        },
+        req.geminiApiKey,
+        req
+      );
+      return res.json(advice);
+    } catch (error) {
+      console.error('Resume error:', error);
+      return respondError(res, error);
+    }
+  }
+
   try {
     const profile = await MasterProfile.findOne({ owner: req.identity });
     if (!profile) return res.status(404).json({ message: 'Master Profile not found' });

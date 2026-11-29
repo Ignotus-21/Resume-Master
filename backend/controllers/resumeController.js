@@ -142,11 +142,16 @@ const createResumeForJob = async (req, res) => {
   }
 };
 
+const LIST_FIELDS = '_id versionName parentResumeId job updatedAt createdAt';
+
 const getResumes = async (req, res) => {
   try {
-    const { jobId } = req.query;
+    const { jobId, view } = req.query;
     const query = jobId ? { job: jobId, owner: req.identity } : { owner: req.identity };
-    const resumes = await Resume.find(query).populate('job').sort({ createdAt: -1 });
+    const cursor = Resume.find(query);
+    const resumes = view === 'list'
+      ? await cursor.select(LIST_FIELDS).populate('job', 'company role').sort({ createdAt: -1 })
+      : await cursor.populate('job').sort({ createdAt: -1 });
     res.json(resumes);
   } catch (error) {
     console.error('Resume error:', error);

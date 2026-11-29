@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef, useCallback } from 'react';
 import type { CompileError } from '@/lib/resumeSchema';
+import { loadPdfjs } from '@/lib/pdfjs';
 
 // pdf.js-based preview: page nav, zoom, fit-width, and — critically —
 // PRESERVED SCROLL POSITION across recompiles. Pages render into canvases
@@ -23,22 +24,6 @@ interface PdfPaneProps {
   errors?: CompileError[];
   pages?: number;
 }
-
-type PdfjsModule = typeof import('pdfjs-dist');
-
-let pdfjsPromise: Promise<PdfjsModule> | null = null;
-const loadPdfjs = () => {
-  if (!pdfjsPromise) {
-    pdfjsPromise = import('pdfjs-dist').then((pdfjs) => {
-      pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-        'pdfjs-dist/build/pdf.worker.min.mjs',
-        import.meta.url
-      ).toString();
-      return pdfjs;
-    });
-  }
-  return pdfjsPromise;
-};
 
 const ZOOM_LEVELS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 

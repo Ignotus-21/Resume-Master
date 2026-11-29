@@ -4,6 +4,8 @@
 // (They can't literally share a file: Railway deploys backend/ and Vercel
 // deploys frontend/ as isolated roots — see DEPLOY.md.)
 
+import type { KeywordTerm } from './score/types';
+
 export type SectionKey =
   | 'experience'
   | 'education'
@@ -145,10 +147,18 @@ export interface ResumeContent {
   customSections?: CustomSection[];
 }
 
+export interface JobRef {
+  _id: string;
+  role?: string;
+  company?: string;
+  jdText?: string;
+  keywordMeta?: { terms?: KeywordTerm[] } | null;
+}
+
 export interface ResumeDocument {
   _id: string;
   owner?: string;
-  job?: { _id: string; role?: string; company?: string } | null;
+  job?: JobRef | null;
   versionName?: string;
   content?: ResumeContent;
   design?: DesignTokens;

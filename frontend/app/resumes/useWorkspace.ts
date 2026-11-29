@@ -5,8 +5,10 @@ import { useToast } from '@/components/ui/Toast';
 import { createAutosaver, type Autosaver, type AutosaveState } from '@/lib/autosave';
 import { useSubmitGuard } from '@/lib/useSubmitGuard';
 import { createLatestOnlyRunner, type LatestOnlyRunner } from '@/lib/latestOnly';
-import type { ResumeDocument, ResumeContent, DesignTokens, TemplateId, CompileError } from '@/lib/resumeSchema';
+import type { ResumeDocument, ResumeContent, DesignTokens, TemplateId, CompileError, JobRef } from '@/lib/resumeSchema';
 import { DEFAULT_DESIGN } from '@/lib/resumeSchema';
+import type { AdviceEntry, KeywordTerm, ResumeAdvice } from '@/lib/score/types';
+import { JOB_NOT_FOUND_MESSAGE, RATE_LIMIT_MESSAGE } from '@/lib/score/constants';
 
 // All data/API state for the resume workspace: list + job fetching,
 // generation, the compile pipeline (debounced, one request at a time,
@@ -21,13 +23,15 @@ const AUTOSAVE_DEBOUNCE_MS = 1500;
 
 export function useWorkspace(preSelectedJobId: string | null) {
   const { showToast } = useToast();
-  const { run: runGuarded } = useSubmitGuard();
+  const { run: runGuarded, isBusy: isGuardBusy } = useSubmitGuard();
 
   const [resumes, setResumes] = useState<ResumeDocument[]>([]);
-  const [jobs, setJobs] = useState<any[]>([]);
+  const [jobs, setJobs] = useState<JobRef[]>([]);
   const [selectedJobId, setSelectedJobId] = useState(preSelectedJobId || '');
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [kwErrorByJob, setKwErrorByJob] = useState<Record<string, { message: string; canRetry: boolean }>>({});
+  const [adviceByResume, setAdviceByResume] = useState<Record<string, AdviceEntry>>({});
 
   // The open document (editable working copy).
   const [doc, setDoc] = useState<ResumeDocument | null>(null);
@@ -468,7 +472,7 @@ export function useWorkspace(preSelectedJobId: string | null) {
         if (source.jdText) {
           // The backend created a Job from the pasted JD — pick up its name.
           fetchJobs();
-          const job: any = data.job;
+          const job = data.job;
           if (job?.role) showToast(`Added "${job.role}${job.company ? ` at ${job.company}` : ''}" to your job tracker.`, 'success');
         }
         return data;
@@ -484,10 +488,212 @@ export function useWorkspace(preSelectedJobId: string | null) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectResume, fetchJobs, runGuarded]);
 
+  // --- scoring keywords & written advice ------------------------------------
+
+  const isLoadingKeywords = useCallback(
+    (jobId: string | undefined) => Boolean(jobId && isGuardBusy(`job-keywords:${jobId}`)),
+    [isGuardBusy],
+  );
+
+  // Button-only keyword extraction: never marks the resume dirty or triggers
+  // autosave/recompile; updates `jobs[]` and `doc.job.keywordMeta` directly.
+  const fetchJobKeywords = useCallback(
+    async (jobId: string, opts: { refresh?: boolean } = {}) => {
+      await runGuarded(async () => {
+        setKwErrorByJob((prev) => {
+          if (!(jobId in prev)) return prev;
+          const next = { ...prev };
+          delete next[jobId];
+          return next;
+        });
+
+        try {
+          const payload = opts.refresh ? { jobId, refresh: true } : { jobId };
+          const data = (await apiJson('/api/ai/job-keywords', 'POST', payload)) as {
+            keywordMeta?: { terms?: KeywordTerm[] } | null;
+          };
+          const nextMeta =
+            data?.keywordMeta && Array.isArray(data.keywordMeta.terms)
+              ? { terms: data.keywordMeta.terms }
+              : null;
+
+          setJobs((prev) =>
+            prev.map((j) => (j._id === jobId ? { ...j, keywordMeta: nextMeta } : j)),
+          );
+          setDoc((cur) =>
+            cur?.job && cur.job._id === jobId
+              ? { ...cur, job: { ...cur.job, keywordMeta: nextMeta } }
+              : cur,
+          );
+        } catch (err: unknown) {
+          if (
+            err instanceof ApiError &&
+            err.status === 429 &&
+            err.body &&
+            typeof err.body === 'object' &&
+            err.body.code === 'QUOTA_EXCEEDED'
+          ) {
+            // apiFetch already opened QuotaModal; leave chip unstuck.
+            setKwErrorByJob((prev) => {
+              if (!(jobId in prev)) return prev;
+              const next = { ...prev };
+              delete next[jobId];
+              return next;
+            });
+            return;
+          }
+
+          let entry: { message: string; canRetry: boolean };
+          if (err instanceof ApiError && err.status === 404) {
+            entry = { message: JOB_NOT_FOUND_MESSAGE, canRetry: false };
+          } else if (err instanceof ApiError && err.status === 429) {
+            entry = { message: RATE_LIMIT_MESSAGE, canRetry: true };
+          } else {
+            const message =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Failed to get job keywords.';
+            entry = { message, canRetry: true };
+          }
+
+          setKwErrorByJob((prev) => ({ ...prev, [jobId]: entry }));
+        }
+      }, `job-keywords:${jobId}`);
+    },
+    [runGuarded],
+  );
+
+  // Written advice: persisted in workspace memory per resumeId so it survives
+  // closing and reopening the Score panel, without saving the resume.
+  const fetchResumeAdvice = useCallback(
+    async (params: {
+      resumeId: string;
+      jobId?: string;
+      promptText: string;
+      promptTruncated?: boolean;
+      keywordKey: string;
+      foundKeywords?: string[];
+      missingKeywords?: string[];
+    }) => {
+      const {
+        resumeId,
+        jobId,
+        promptText,
+        promptTruncated = false,
+        keywordKey,
+        foundKeywords,
+        missingKeywords,
+      } = params;
+      if (!promptText.trim()) return;
+      const snapTruncated = Boolean(promptTruncated);
+
+      await runGuarded(async () => {
+        setAdviceByResume((prev) => {
+          const existing = prev[resumeId];
+          return {
+            ...prev,
+            [resumeId]: {
+              ...(existing ?? { promptText, keywordKey }),
+              promptTruncated: existing?.result ? existing.promptTruncated : undefined,
+              status: 'loading',
+              error: undefined,
+            },
+          };
+        });
+
+        try {
+          const payload: Record<string, unknown> = {
+            source: { type: 'text', text: promptText },
+          };
+          if (jobId) payload.jobId = jobId;
+          if (foundKeywords) payload.foundKeywords = foundKeywords;
+          if (missingKeywords) payload.missingKeywords = missingKeywords;
+
+          const advice = (await apiJson('/api/resumes/feedback', 'POST', payload)) as ResumeAdvice;
+          setAdviceByResume((prev) => ({
+            ...prev,
+            [resumeId]: {
+              status: 'done',
+              result: advice,
+              promptText,
+              promptTruncated: snapTruncated,
+              keywordKey,
+            },
+          }));
+        } catch (err: unknown) {
+          if (
+            err instanceof ApiError &&
+            err.status === 429 &&
+            err.body &&
+            typeof err.body === 'object' &&
+            err.body.code === 'QUOTA_EXCEEDED'
+          ) {
+            setAdviceByResume((prev) => {
+              const existing = prev[resumeId];
+              if (existing?.result) {
+                return {
+                  ...prev,
+                  [resumeId]: {
+                    ...existing,
+                    status: 'done',
+                    error: undefined,
+                  },
+                };
+              }
+              return {
+                ...prev,
+                [resumeId]: {
+                  status: 'idle',
+                  promptText,
+                  keywordKey,
+                  error: undefined,
+                },
+              };
+            });
+            return;
+          }
+
+          let message = 'Failed to get written advice.';
+          if (err instanceof ApiError) {
+            if (err.status === 404) {
+              message = JOB_NOT_FOUND_MESSAGE;
+            } else if (err.status === 429) {
+              message = RATE_LIMIT_MESSAGE;
+            } else if (err.message) {
+              message = err.message;
+            }
+          } else if (err instanceof Error && err.message) {
+            message = err.message;
+          }
+
+          setAdviceByResume((prev) => {
+            const existing = prev[resumeId];
+            return {
+              ...prev,
+              [resumeId]: {
+                ...(existing ?? { promptText, keywordKey }),
+                promptTruncated: existing?.result ? existing.promptTruncated : undefined,
+                status: 'error',
+                error: message,
+              },
+            };
+          });
+        }
+      }, `advice:${resumeId}`);
+    },
+    [runGuarded],
+  );
+
   const remove = useCallback(async (id: string) => {
     try {
       await apiFetch(`/api/resumes/${id}`, { method: 'DELETE' });
       setResumes((prev) => prev.filter((r) => r._id !== id));
+      setAdviceByResume((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
       if (doc?._id === id) await selectResume(null);
       showToast('Resume deleted', 'success');
     } catch (error: any) {
@@ -505,5 +711,7 @@ export function useWorkspace(preSelectedJobId: string | null) {
     pdfData, pages, tex, compileErrors, compileLog, isCompiling,
     autoCompile, setAutoCompile, compile,
     save, reloadLatest, eject, revert, duplicate, generate, remove,
+    kwErrorByJob, isLoadingKeywords, fetchJobKeywords,
+    adviceByResume, fetchResumeAdvice,
   };
 }

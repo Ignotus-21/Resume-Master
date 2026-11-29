@@ -1,12 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Sparkles, Plus, Trash2, GripVertical, Eye, EyeOff, Loader2, MessageCircleQuestion } from 'lucide-react';
 import { apiJson } from '@/lib/api';
 import { useToast } from '@/components/ui/Toast';
 import { DiffText } from '@/components/resume/DiffText';
 import type { ResumeContent, DesignTokens, SectionKey } from '@/lib/resumeSchema';
 import { sectionTitle, sectionHasContent, SECTION_KEYS } from '@/lib/resumeSchema';
+import { firstBulletHint } from '@/lib/score/bulletChecks';
+import type { BulletInfo } from '@/lib/score/types';
 
 // The SheetsResume-style guided editor: one form per section, live PDF on
 // the right, AI as a coach (per-bullet rewrites, the bullet coach, honest
@@ -18,6 +20,7 @@ interface VisualEditorProps {
   setContent: (updater: (c: ResumeContent) => ResumeContent) => void;
   setDesign: (patch: Partial<DesignTokens>) => void;
   jd?: string; // target job description, when the resume is linked to a job
+  faultyBullets?: BulletInfo[];
   onSectionRef?: (key: SectionKey, el: HTMLDivElement | null) => void;
 }
 
@@ -269,17 +272,20 @@ function TitleChips({ role, jd, onPick }: { role: string; jd: string; onPick: (t
 
 // --- Bullet list editor ---------------------------------------------------------
 
-function BulletList({ bullets, roleContext, jd, onChange }: {
+function BulletList({ bullets, roleContext, jd, getHint, onChange }: {
   bullets: string[];
   roleContext: string;
   jd?: string;
+  getHint?: (index: number) => string | null;
   onChange: (next: string[]) => void;
 }) {
   const dnd = useDragReorder((from, to) => onChange(arrayMove(bullets, from, to)));
 
   return (
     <div className="space-y-1.5">
-      {bullets.map((b, i) => (
+      {bullets.map((b, i) => {
+        const hint = getHint?.(i) ?? null;
+        return (
         <div key={i} className={`flex items-start gap-1 group ${dnd.rowCls(i)}`} {...dnd.rowProps(i)}>
           <div
             className={`pt-1.5 cursor-grab active:cursor-grabbing text-[#5f6368] hover:text-[#202124] transition-opacity ${dnd.dragging ? '' : 'opacity-0 group-hover:opacity-100'}`}
@@ -288,12 +294,17 @@ function BulletList({ bullets, roleContext, jd, onChange }: {
           >
             <GripVertical className="h-4 w-4" />
           </div>
-          <textarea
-            value={b}
-            rows={Math.max(1, Math.ceil(b.length / 70))}
-            onChange={(e) => onChange(bullets.map((x, j) => (j === i ? e.target.value : x)))}
-            className={`${inputCls} resize-none`}
-          />
+          <div className="flex-1 min-w-0">
+            <textarea
+              value={b}
+              rows={Math.max(1, Math.ceil(b.length / 70))}
+              onChange={(e) => onChange(bullets.map((x, j) => (j === i ? e.target.value : x)))}
+              className={`${inputCls} resize-none`}
+            />
+            {hint && (
+              <p className="mt-1 text-xs text-[#5f6368]">{hint}</p>
+            )}
+          </div>
           <div className="relative flex items-center pt-1">
             <BulletAI bullet={b} roleContext={roleContext} jd={jd} onAccept={(t) => onChange(bullets.map((x, j) => (j === i ? t : x)))} />
             <div className="relative">
@@ -304,7 +315,8 @@ function BulletList({ bullets, roleContext, jd, onChange }: {
             </button>
           </div>
         </div>
-      ))}
+        );
+      })}
       <button onClick={() => onChange([...bullets, ''])} className="flex items-center gap-1 text-xs text-[#1a73e8] hover:underline">
         <Plus className="h-3 w-3" /> Add bullet
       </button>
@@ -328,7 +340,16 @@ function StringList({ value, onChange, placeholder }: { value: string[]; onChang
 
 // --- The editor -----------------------------------------------------------------
 
-export function VisualEditor({ content, design, setContent, setDesign, jd, onSectionRef }: VisualEditorProps) {
+export function VisualEditor({ content, design, setContent, setDesign, jd, faultyBullets, onSectionRef }: VisualEditorProps) {
+  const bulletHints = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of faultyBullets ?? []) {
+      const hint = firstBulletHint(b.faults);
+      if (hint) map.set(`${b.section}:${b.entry}:${b.index}`, hint);
+    }
+    return map;
+  }, [faultyBullets]);
+
   // Immutable content edits without spread pyramids.
   const upd = (fn: (c: ResumeContent) => void) =>
     setContent((c) => {
@@ -393,6 +414,7 @@ export function VisualEditor({ content, design, setContent, setDesign, jd, onSec
                     bullets={exp.bulletPoints || []}
                     roleContext={`${exp.role || ''} at ${exp.company || ''}`}
                     jd={jd}
+                    getHint={(bi) => bulletHints.get(`experience:${i}:${bi}`) ?? null}
                     onChange={(next) => upd((c) => { c.experience![i].bulletPoints = next; })}
                   />
                 </div>
@@ -476,6 +498,7 @@ export function VisualEditor({ content, design, setContent, setDesign, jd, onSec
                     bullets={p.bulletPoints || []}
                     roleContext={`Project: ${p.title || ''}`}
                     jd={jd}
+                    getHint={(bi) => bulletHints.get(`projects:${i}:${bi}`) ?? null}
                     onChange={(next) => upd((c) => { c.projects![i].bulletPoints = next; })}
                   />
                 </div>

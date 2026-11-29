@@ -93,7 +93,7 @@ export default function Home() {
         <FeatureCard icon={LayoutDashboard} title="Job Tracker" desc="Track applications, filter by status, and see your funnel." link="/dashboard" accent="from-emerald-500 to-teal-400" />
         <FeatureCard icon={FileText} title="Resume Creator" desc="Generate tailored, ATS-safe resumes for any job in seconds." link="/resumes" accent="from-purple-500 to-pink-400" />
         <FeatureCard icon={Mail} title="Cover Letters" desc="Personalized cover letters with tone and length controls." link="/cover-letters" accent="from-pink-500 to-rose-400" />
-        <FeatureCard icon={Gauge} title="ATS Checker" desc="Score your profile against a job and see what's missing." link="/ats-checker" accent="from-cyan-500 to-blue-400" />
+        <FeatureCard icon={Gauge} title="Resume check" desc="Score your resume against a job and see what's missing." link="/resume-check" accent="from-cyan-500 to-blue-400" />
         <FeatureCard icon={UploadCloud} title="Import from LinkedIn" desc="Upload your LinkedIn PDF export and we'll fill your profile." link="/profile" accent="from-sky-500 to-blue-400" />
         <FeatureCard icon={Wand2} title="Bullet Coach" desc="Turn thin bullet points into strong, metric-driven ones with AI." link="/resumes" accent="from-orange-500 to-red-400" />
       </motion.div>
@@ -114,7 +114,7 @@ export default function Home() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8 relative">
           <div className="hidden md:block absolute top-1/2 left-0 w-full h-px bg-gradient-to-r from-transparent via-[#dadce0] to-transparent -translate-y-1/2 z-0" />
           <Step icon={UploadCloud} step="1" title="Import your resume" desc="Upload a PDF or paste your existing resume, and Gemini extracts your experience, skills, and projects into one master profile." />
-          <Step icon={Wand2} step="2" title="Tailor it to the job" desc="Paste a job description and generate a rewritten, keyword-matched LaTeX resume in seconds, with an ATS match score and gap analysis." />
+          <Step icon={Wand2} step="2" title="Tailor it to the job" desc="Paste a job description and generate a rewritten, keyword-matched LaTeX resume in seconds, with a score and the keywords you're missing." />
           <Step icon={Download} step="3" title="Export and apply" desc="Download as PDF or DOCX, track the application's status, and iterate as you go." />
         </div>
       </motion.div>

@@ -11,12 +11,18 @@ import {
   Gauge,
   Info,
   Loader2,
+  Lock,
+  LogIn,
   Sparkles,
+  UploadCloud,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import { AiPrivacyNote } from '@/components/AiPrivacyNote';
 import { ScorePanel } from '@/components/resume/ScorePanel';
 import { ApiError, apiFetch, apiJson } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { extractText } from '@/lib/extractText';
 import { resolvePreselectedJobId } from '@/lib/jobPreselect';
 import type { JobRef, ResumeDocument } from '@/lib/resumeSchema';
 import {
@@ -55,10 +61,7 @@ interface ResumeListItem {
   createdAt?: string;
 }
 
-// PR 5 extends this union to `'saved' | 'paste' | 'upload'` and appends a 3rd
-// tab ("Upload PDF or DOCX" / "Upload PDF") feeding extracted text into the
-// exact same `'flat'` branch of `NormalizedResumeInput` below.
-type ResumeSourceMode = 'saved' | 'paste';
+type ResumeSourceMode = 'saved' | 'paste' | 'upload';
 type JobSourceMode = 'saved' | 'paste';
 
 interface KwRequestState {
@@ -75,7 +78,7 @@ const DEFAULT_KW_STATE: KwRequestState = {
 
 type NormalizedResumeInput =
   | { status: 'empty' }
-  | { status: 'loading' }
+  | { status: 'loading'; message?: string }
   | { status: 'error'; message: string }
   | {
       status: 'ready';
@@ -91,6 +94,7 @@ type NormalizedResumeInput =
 const RESUME_TABS: ReadonlyArray<{ id: ResumeSourceMode; label: string; icon: LucideIcon }> = [
   { id: 'paste', label: 'Paste resume text', icon: ClipboardPaste },
   { id: 'saved', label: 'Saved resume', icon: FileText },
+  { id: 'upload', label: 'Upload PDF or DOCX', icon: UploadCloud },
 ];
 
 function formatJobOption(job: JobRef): string {
@@ -121,6 +125,7 @@ function ResumeCheckContent() {
   const searchParams = useSearchParams();
   const requestedJobId = searchParams.get('jobId');
   const { run: runGuarded } = useSubmitGuard();
+  const { user, loading: authLoading } = useAuth();
 
   // Loaded lists — ONLY jobs and lightweight resume metadata (never master profile).
   const [jobs, setJobs] = useState<JobRef[]>([]);
@@ -139,7 +144,8 @@ function ResumeCheckContent() {
   } | null>(null);
   const [kwStateByKey, setKwStateByKey] = useState<Record<string, KwRequestState>>({});
 
-  // Resume source state (saved resume or pasted resume text; Master Profile never offered).
+  // Resume source state (saved resume, pasted text, or browser-only file upload;
+  // Master Profile is never offered).
   const [resumeMode, setResumeMode] = useState<ResumeSourceMode>('paste');
   const [selectedResumeId, setSelectedResumeId] = useState('');
   const [selectedResumeDoc, setSelectedResumeDoc] = useState<ResumeDocument | null>(null);
@@ -147,6 +153,35 @@ function ResumeCheckContent() {
   const [resumeError, setResumeError] = useState<string | null>(null);
   const resumeReqSeqRef = useRef(0);
   const [pastedResumeText, setPastedResumeText] = useState('');
+
+  // Signed-in-only in-browser file upload state (never uploaded to backend).
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadedText, setUploadedText] = useState('');
+  const [uploadedTruncatedPages, setUploadedTruncatedPages] = useState(false);
+  const [uploadLoading, setUploadLoading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadGen, setUploadGen] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const uploadReqSeqRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Immediately wipe any uploaded file state when a user signs out or changes.
+  const currentUserId = !authLoading && user ? user.id : null;
+  const [lastAuthUserId, setLastAuthUserId] = useState<string | null>(null);
+  if (lastAuthUserId !== currentUserId) {
+    setLastAuthUserId(currentUserId);
+    setUploadedFileName(null);
+    setUploadedText('');
+    setUploadedTruncatedPages(false);
+    setUploadLoading(false);
+    setUploadError(null);
+    setIsDragging(false);
+  }
+
+  useEffect(() => {
+    uploadReqSeqRef.current += 1;
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, [currentUserId]);
 
   // Written advice keyed by `${resumeSourceKey}::${jobSourceKey}`.
   const [adviceByKey, setAdviceByKey] = useState<Record<string, AdviceEntry>>({});
@@ -248,6 +283,42 @@ function ResumeCheckContent() {
     }
   };
 
+  const handleClearUpload = () => {
+    uploadReqSeqRef.current += 1;
+    setUploadedFileName(null);
+    setUploadedText('');
+    setUploadedTruncatedPages(false);
+    setUploadLoading(false);
+    setUploadError(null);
+    setIsDragging(false);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleUploadFile = async (file: File | undefined) => {
+    if (!file || authLoading || !user) return;
+    const seq = ++uploadReqSeqRef.current;
+    setUploadError(null);
+    setUploadedText('');
+    setUploadedFileName(null);
+    setUploadedTruncatedPages(false);
+    setUploadLoading(true);
+    try {
+      const { text, truncated } = await extractText(file);
+      if (uploadReqSeqRef.current !== seq) return;
+      setUploadedFileName(file.name);
+      setUploadedText(text);
+      setUploadedTruncatedPages(truncated);
+      setUploadGen((g) => g + 1);
+      setUploadLoading(false);
+    } catch (err: unknown) {
+      if (uploadReqSeqRef.current !== seq) return;
+      setUploadError(
+        err instanceof Error && err.message ? err.message : 'Could not read this file.',
+      );
+      setUploadLoading(false);
+    }
+  };
+
   const normalizedResume = useMemo<NormalizedResumeInput>(() => {
     if (resumeMode === 'saved') {
       if (!selectedResumeId) return { status: 'empty' };
@@ -270,6 +341,24 @@ function ResumeCheckContent() {
       };
     }
 
+    if (resumeMode === 'upload') {
+      if (authLoading || !user) return { status: 'empty' };
+      if (uploadLoading) return { status: 'loading', message: 'Reading file…' };
+      if (!uploadedText.trim()) return { status: 'empty' };
+      const flatTruncated = uploadedText.length > MAX_FLAT_TEXT_CHARS;
+      const checkedText = flatTruncated
+        ? uploadedText.slice(0, MAX_FLAT_TEXT_CHARS)
+        : uploadedText;
+      return {
+        status: 'ready',
+        resumeSourceKey: `upload:${uploadGen}`,
+        mode: 'flat',
+        isLatex: false,
+        units: textToUnits(checkedText),
+        flatTruncated,
+      };
+    }
+
     if (!pastedResumeText.trim()) return { status: 'empty' };
     const flatTruncated = pastedResumeText.length > MAX_FLAT_TEXT_CHARS;
     const checkedText = flatTruncated
@@ -283,7 +372,19 @@ function ResumeCheckContent() {
       units: textToUnits(checkedText),
       flatTruncated,
     };
-  }, [resumeMode, selectedResumeId, resumeLoading, resumeError, selectedResumeDoc, pastedResumeText]);
+  }, [
+    resumeMode,
+    selectedResumeId,
+    resumeLoading,
+    resumeError,
+    selectedResumeDoc,
+    authLoading,
+    user,
+    uploadLoading,
+    uploadedText,
+    uploadGen,
+    pastedResumeText,
+  ]);
 
   const handleGetKeywords = async (opts?: { refresh?: boolean }) => {
       if (!jobSourceKey || !hasJd) return;
@@ -757,7 +858,7 @@ function ResumeCheckContent() {
         <section className="rounded-2xl border border-[#dadce0] bg-white p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#202124]">Resume</h2>
-            <div className="flex w-fit rounded-xl border border-[#dadce0] bg-[#f8f9fa] p-0.5">
+            <div className="flex flex-wrap w-fit rounded-xl border border-[#dadce0] bg-[#f8f9fa] p-0.5">
               {RESUME_TABS.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -790,7 +891,7 @@ function ResumeCheckContent() {
                 className="w-full rounded-xl border border-[#dadce0] bg-[#f8f9fa] px-3.5 py-2.5 text-sm text-[#202124] outline-none focus:bg-white focus:ring-2 focus:ring-[#1a73e8]/30 resize-y"
               />
             </div>
-          ) : (
+          ) : resumeMode === 'saved' ? (
             <div className="space-y-2">
               <label htmlFor="rc-saved-resume" className="block text-xs font-medium text-[#5f6368]">
                 Saved resume version
@@ -816,6 +917,156 @@ function ResumeCheckContent() {
                   </Link>
                   , or paste your resume text.
                 </p>
+              )}
+            </div>
+          ) : authLoading ? (
+            <div className="flex items-center justify-center gap-2 rounded-xl border border-[#dadce0] bg-[#f8f9fa] px-4 py-10 text-sm text-[#5f6368]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#1a73e8]" />
+              Checking sign-in status…
+            </div>
+          ) : !user ? (
+            <div className="rounded-xl border border-[#dadce0] bg-[#f8f9fa] p-5 space-y-3.5">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#dadce0] bg-white text-[#5f6368]">
+                  <Lock className="h-4 w-4" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-[#202124]">
+                    Sign in to upload a file, or paste your resume text.
+                  </p>
+                  <p className="text-xs text-[#5f6368]">
+                    Uploaded files are read directly in your browser and never sent to the server.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 pl-12">
+                <Link
+                  href="/login"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1a73e8] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#174ea6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8]/40"
+                >
+                  <LogIn className="h-3.5 w-3.5 shrink-0" />
+                  Sign in
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setResumeMode('paste')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#dadce0] bg-white px-3.5 py-2 text-xs font-medium text-[#202124] transition hover:bg-[#f1f3f4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8]/40"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5 shrink-0 text-[#5f6368]" />
+                  Paste resume text
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <input
+                ref={fileInputRef}
+                id="rc-upload-resume"
+                type="file"
+                accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleUploadFile(file);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!isDragging) setIsDragging(true);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setIsDragging(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  const file = e.dataTransfer.files?.[0];
+                  void handleUploadFile(file);
+                }}
+                className={`group flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-6 text-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8]/40 ${
+                  isDragging
+                    ? 'border-[#1a73e8] bg-blue-50/50'
+                    : 'border-[#dadce0] bg-[#f8f9fa] hover:border-[#1a73e8] hover:bg-blue-50/30'
+                }`}
+              >
+                {uploadLoading ? (
+                  <>
+                    <Loader2 className="h-6 w-6 animate-spin text-[#1a73e8]" />
+                    <span className="text-sm font-medium text-[#202124]">
+                      Extracting text in your browser…
+                    </span>
+                    <span className="text-xs text-[#5f6368]">
+                      Select another file to replace
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <div
+                      className={`flex h-10 w-10 items-center justify-center rounded-full border transition ${
+                        isDragging
+                          ? 'border-[#1a73e8]/30 bg-white text-[#1a73e8]'
+                          : 'border-[#dadce0] bg-white text-[#5f6368] group-hover:border-[#1a73e8]/30 group-hover:text-[#1a73e8]'
+                      }`}
+                    >
+                      <UploadCloud className="h-5 w-5" />
+                    </div>
+                    <span className="text-sm font-medium text-[#202124]">
+                      {uploadedFileName
+                        ? 'Replace with another PDF or DOCX'
+                        : 'Choose a PDF or DOCX file'}
+                    </span>
+                    <span className="text-xs text-[#5f6368]">
+                      or drag and drop · up to 2 MB · first 10 pages for PDF
+                    </span>
+                  </>
+                )}
+              </button>
+
+              <p className="flex items-center gap-1.5 text-xs text-[#5f6368]">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[#1e8e3e]" />
+                Read in your browser — your file is never uploaded to the server.
+              </p>
+
+              {uploadedFileName && !uploadLoading && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-[#ceead6] bg-[#e6f4ea]/40 px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2 text-xs text-[#202124]">
+                    <FileText className="h-4 w-4 shrink-0 text-[#1e8e3e]" />
+                    <span className="truncate font-medium" title={uploadedFileName}>
+                      {uploadedFileName}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearUpload}
+                    aria-label="Clear uploaded file"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-[#5f6368] transition hover:bg-white hover:text-[#202124] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8]/40"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Clear</span>
+                  </button>
+                </div>
+              )}
+
+              {uploadedTruncatedPages && !uploadLoading && (
+                <p className="rounded-lg border border-[#dadce0] bg-[#f8f9fa] px-3 py-2 text-xs text-[#5f6368]">
+                  Only the first 10 pages were read.
+                </p>
+              )}
+
+              {uploadError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-[#f5c6c2] bg-[#fce8e6] p-3 text-xs text-[#a50e0e]"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#d93025]" />
+                  <p className="leading-relaxed">{uploadError}</p>
+                </div>
               )}
             </div>
           )}
@@ -908,7 +1159,7 @@ function ResumeCheckContent() {
         {normalizedResume.status === 'loading' && (
           <div className="flex items-center justify-center gap-2 py-8 text-sm text-[#5f6368]">
             <Loader2 className="h-4 w-4 animate-spin text-[#1a73e8]" />
-            Loading resume…
+            {normalizedResume.message ?? 'Loading resume…'}
           </div>
         )}
 

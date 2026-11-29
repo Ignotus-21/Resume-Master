@@ -58,9 +58,11 @@ describe('every call type declares a thinking level', () => {
     expect(THINKING_LEVELS).toContain(call.thinking);
   });
 
-  it('short rewrites are micro, everything else is heavy', () => {
+  it('short rewrites, jobKeywords, and resumeAdvice are micro, everything else is heavy', () => {
     const byLevel = (level) => Object.entries(GEMINI_CALLS).filter(([, c]) => c.thinking === level).map(([n]) => n).sort();
-    expect(byLevel('micro')).toEqual(['coachBullet', 'coachQuestion', 'rewriteBullet', 'suggestTitles']);
+    expect(byLevel('micro')).toEqual([
+      'coachBullet', 'coachQuestion', 'jobKeywords', 'resumeAdvice', 'rewriteBullet', 'suggestTitles',
+    ]);
     expect(byLevel('heavy')).toEqual(expect.arrayContaining([
       'coverLetter', 'interviewEvaluation', 'interviewQuestions', 'recommendations', 'resumeContent',
     ]));
@@ -83,6 +85,9 @@ describe('the thinking setting sent with each service function', () => {
     ['suggestTitles', () => gemini.suggestTitles('Engineer', 'JD'), { titles: ['a', 'b', 'c'] }, MICRO],
     ['bulletCoach (question)', () => gemini.bulletCoach({ bullet: 'Did stuff' }), { question: 'How many?' }, MICRO],
     ['bulletCoach (bullet)', () => gemini.bulletCoach({ bullet: 'Did stuff', answer: '3' }), { bullet: 'Shipped 3' }, MICRO],
+    ['extractJobKeywords', () => gemini.extractJobKeywords('Need Node.js and PostgreSQL'), { terms: [] }, MICRO],
+    ['getResumeAdvice', () => gemini.getResumeAdvice({ resumeText: 'Built APIs', jobDescription: 'Need Node.js' }),
+      { fitSummary: 'Good fit', strengths: [], gaps: [], improvements: [] }, MICRO],
     ['parseResumeData', () => gemini.parseResumeData('resume text'), resumeContent(), HEAVY],
     ['getRecommendations', () => gemini.getRecommendations({}, 'JD'),
       { matchScore: 70, missingSkills: [], missingKeywords: [], strengths: [], gapAnalysis: 'ok', recommendations: [] }, HEAVY],
@@ -147,6 +152,45 @@ describe('a model that refuses the thinking setting', () => {
       .mockRejectedValueOnce(Object.assign(new Error('boom'), { name: 'ApiError', status: 500 }));
     await expect(gemini.rewriteBullet('b', 'r', 'jd')).rejects.toMatchObject({ code: 'AI_UNAVAILABLE' });
     expect(generateContent).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends maxOutputTokens when thinking is supported and omits it on retry and later calls when thinking is rejected', async () => {
+    generateContent
+      .mockRejectedValueOnce(thinkingRejected())
+      .mockResolvedValue({ text: JSON.stringify({ terms: [] }), usageMetadata: {} });
+
+    await expect(gemini.extractJobKeywords('Need Node.js')).resolves.toEqual({ terms: [] });
+    expect(generateContent).toHaveBeenCalledTimes(2);
+    expect(generateContent.mock.calls[0][0].config.maxOutputTokens).toBe(1536);
+    expect(generateContent.mock.calls[1][0].config).not.toHaveProperty('thinkingConfig');
+    expect(generateContent.mock.calls[1][0].config).not.toHaveProperty('maxOutputTokens');
+
+    generateContent.mockResolvedValueOnce({
+      text: JSON.stringify({ fitSummary: 'Solid fit', strengths: [], gaps: [], improvements: [] }),
+      usageMetadata: {},
+    });
+    await gemini.getResumeAdvice({ resumeText: 'Built APIs', jobDescription: 'Need Node.js' });
+    expect(generateContent).toHaveBeenCalledTimes(3);
+    expect(generateContent.mock.calls[2][0].config).not.toHaveProperty('thinkingConfig');
+    expect(generateContent.mock.calls[2][0].config).not.toHaveProperty('maxOutputTokens');
+  });
+});
+
+describe('Z1: maxOutputTokens forwarding per call type', () => {
+  const gemini = require('../services/geminiService');
+
+  it('forwards measured maxOutputTokens for jobKeywords (1536) and resumeAdvice (1280), and omits for existing calls', async () => {
+    respondWith({ terms: [] });
+    await gemini.extractJobKeywords('Need Node.js');
+    expect(sentConfig(0).maxOutputTokens).toBe(1536);
+
+    respondWith({ fitSummary: 'Solid fit', strengths: [], gaps: [], improvements: [] });
+    await gemini.getResumeAdvice({ resumeText: 'Built APIs', jobDescription: 'Need Node.js' });
+    expect(sentConfig(1).maxOutputTokens).toBe(1280);
+
+    respondWith({ rewrites: ['a', 'b', 'c'] });
+    await gemini.rewriteBullet('Did stuff', 'SWE', 'JD');
+    expect(sentConfig(2)).not.toHaveProperty('maxOutputTokens');
   });
 });
 

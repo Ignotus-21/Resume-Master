@@ -1,6 +1,6 @@
 const Job = require('../models/Job');
 
-const ALLOWED_FIELDS = ['company', 'role', 'jdText', 'jobUrl', 'status', 'dateApplied', 'keywords'];
+const ALLOWED_FIELDS = ['company', 'role', 'jdText', 'jobUrl', 'status', 'dateApplied'];
 
 const pickAllowed = (body) => {
   const picked = {};
@@ -35,11 +35,41 @@ const createJob = async (req, res) => {
 const updateJob = async (req, res) => {
   try {
     const { id } = req.params;
-    const job = await Job.findOneAndUpdate(
-      { _id: id, owner: req.identity },
-      pickAllowed(req.body),
-      { new: true, runValidators: true }
-    );
+    const picked = pickAllowed(req.body || {});
+    let job;
+
+    if (Object.prototype.hasOwnProperty.call(picked, 'jdText')) {
+      if (picked.jdText !== null && typeof picked.jdText !== 'string') {
+        return res.status(400).json({ message: 'Job description must be text' });
+      }
+      if (picked.jdText === null) {
+        job = await Job.findOneAndUpdate(
+          { _id: id, owner: req.identity },
+          { $set: picked, $unset: { keywordMeta: 1 } },
+          { new: true, runValidators: true }
+        );
+      } else {
+        job = await Job.findOneAndUpdate(
+          { _id: id, owner: req.identity, jdText: { $ne: picked.jdText } },
+          { $set: picked, $unset: { keywordMeta: 1 } },
+          { new: true, runValidators: true }
+        );
+        if (!job) {
+          job = await Job.findOneAndUpdate(
+            { _id: id, owner: req.identity },
+            { $set: picked },
+            { new: true, runValidators: true }
+          );
+        }
+      }
+    } else {
+      job = await Job.findOneAndUpdate(
+        { _id: id, owner: req.identity },
+        { $set: picked },
+        { new: true, runValidators: true }
+      );
+    }
+
     if (!job) return res.status(404).json({ message: 'Job not found' });
     res.json(job);
   } catch (error) {

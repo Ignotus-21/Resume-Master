@@ -1,6 +1,11 @@
 const express = require('express');
 const router = express.Router();
-const { rewriteBulletHandler, suggestTitlesHandler, bulletCoachHandler } = require('../controllers/aiController');
+const {
+  rewriteBulletHandler,
+  suggestTitlesHandler,
+  bulletCoachHandler,
+  jobKeywordsHandler,
+} = require('../controllers/aiController');
 
 // The general-purpose chatbot (POST /start, POST /send, GET /:sessionId) was
 // removed: it passed raw user text to the model with no system instruction,
@@ -11,5 +16,6 @@ const { rewriteBulletHandler, suggestTitlesHandler, bulletCoachHandler } = requi
 router.post('/rewrite-bullet', rewriteBulletHandler);
 router.post('/suggest-titles', suggestTitlesHandler);
 router.post('/bullet-coach', bulletCoachHandler);
+router.post('/job-keywords', jobKeywordsHandler);
 
 module.exports = router;

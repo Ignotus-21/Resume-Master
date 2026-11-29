@@ -69,7 +69,9 @@ export function useWorkspace(preSelectedJobId: string | null) {
 
   const fetchResumes = useCallback(async (filterJobId = '') => {
     try {
-      const url = filterJobId ? `/api/resumes?jobId=${filterJobId}` : '/api/resumes';
+      const url = filterJobId
+        ? `/api/resumes?view=list&jobId=${encodeURIComponent(filterJobId)}`
+        : '/api/resumes?view=list';
       setResumes(await apiFetch(url));
     } catch (error: any) {
       showToast(error.message || 'Failed to load resumes', 'error');

@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, useEffect, useCallback } from 'react';
+import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { saveAs } from 'file-saver';
 import {
@@ -16,7 +16,13 @@ import { PdfPane, PdfPaneHandle } from './PdfPane';
 import { VisualEditor } from './VisualEditor';
 import { DesignPanel } from './DesignPanel';
 import { TemplateGallery } from './TemplateGallery';
-import { MatchPanel } from '@/components/resume/MatchPanel';
+import { ScorePanel } from '@/components/resume/ScorePanel';
+import { ADVICE_TEXT_CHARS, KEYWORD_INPUT_CHARS } from '@/lib/score/constants';
+import { ADVICE_TOKENS_ESTIMATE, KEYWORD_TOKENS_ESTIMATE } from '@/lib/score/costs';
+import { filterByDescription } from '@/lib/score/keywordMatch';
+import { buildKeywordKey, chipText, scoreResume } from '@/lib/score/rubric';
+import type { ScoreDisplayState } from '@/lib/score/types';
+import { resumeToUnits, textToUnits, unitsToPromptText } from '@/lib/score/units';
 import { VersionDiffModal } from './VersionDiff';
 import { generateDocx } from './generateDocx';
 import type { useWorkspace } from './useWorkspace';
@@ -31,19 +37,27 @@ type Workspace = ReturnType<typeof useWorkspace>;
 
 const RIGHT_WIDTH_KEY = 'rm.rightPaneWidth';
 
+const SIDE_PANEL_LABELS: Record<'design' | 'templates' | 'score', string> = {
+  design: 'Design',
+  templates: 'Templates',
+  score: 'Score',
+};
+
 export function ResumeWorkspace({ ws }: { ws: Workspace }) {
   const { showToast } = useToast();
   const {
-    resumes, jobs, doc, selectResume, patchDoc, setContent, setDesign, setTemplateId, setLatexSource,
+    resumes, doc, selectResume, patchDoc, setContent, setDesign, setTemplateId, setLatexSource,
     pdfData, pages, tex, compileErrors, compileLog, isCompiling,
     autoCompile, setAutoCompile, compile,
     save, reloadLatest, eject, revert, duplicate, remove,
     saveState, generating,
+    kwErrorByJob, isLoadingKeywords, fetchJobKeywords,
+    adviceByResume, fetchResumeAdvice,
   } = ws;
 
   const [view, setView] = useState<'visual' | 'code'>('visual');
   const [railOpen, setRailOpen] = useState(true);
-  const [sidePanel, setSidePanel] = useState<null | 'design' | 'templates' | 'feedback'>(null);
+  const [sidePanel, setSidePanel] = useState<null | 'design' | 'templates' | 'score'>(null);
   const [showEject, setShowEject] = useState(false);
   const [showRevert, setShowRevert] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
@@ -59,10 +73,80 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
 
   const isLatexMode = doc?.mode === 'latex';
   // The populated job on a tailored resume (absent on a base resume).
-  const linkedJobId = (doc?.job as { _id?: string } | null | undefined)?._id;
+  const activeJob = doc?.job && typeof doc.job === 'object' ? doc.job : null;
+  const linkedJobId = activeJob?._id;
+  const activeJdText = activeJob?.jdText ?? '';
+  const hasJob = Boolean(activeJob);
+  const hasJd = Boolean(activeJdText.trim());
+  const rawKeywordTerms = Array.isArray(activeJob?.keywordMeta?.terms)
+    ? activeJob.keywordMeta.terms
+    : null;
+  const hasKeywordList = rawKeywordTerms !== null;
+
   const design = doc?.design || DEFAULT_DESIGN;
   const errorCount = compileErrors.filter((e) => e.severity === 'error').length;
   const warningCount = compileErrors.length - errorCount;
+
+  // Pure browser-only scoring pipeline (zero network requests).
+  const unitData = useMemo(() => resumeToUnits(doc), [doc]);
+
+  const filteredKeywords = useMemo(() => {
+    if (!rawKeywordTerms || !hasJd) return null;
+    return filterByDescription(
+      rawKeywordTerms,
+      textToUnits(activeJdText.slice(0, KEYWORD_INPUT_CHARS)),
+    );
+  }, [rawKeywordTerms, hasJd, activeJdText]);
+
+  const scoreResult = useMemo(
+    () =>
+      scoreResume({
+        units: unitData ? unitData.units : null,
+        bullets: unitData?.bullets,
+        basics: unitData?.basics,
+        keywords: filteredKeywords,
+        mode: 'resume',
+        hasJob,
+        hasJd,
+      }),
+    [unitData, filteredKeywords, hasJob, hasJd],
+  );
+
+  const promptInfo = useMemo(
+    () =>
+      unitData
+        ? unitsToPromptText(unitData.units, ADVICE_TEXT_CHARS)
+        : { text: '', truncated: false },
+    [unitData],
+  );
+
+  const currentKeywordKey = useMemo(
+    () => buildKeywordKey(filteredKeywords?.terms),
+    [filteredKeywords],
+  );
+
+  const kwError = linkedJobId ? kwErrorByJob[linkedJobId] : undefined;
+  const kwLoading = isLoadingKeywords(linkedJobId);
+
+  const displayState: ScoreDisplayState = useMemo(
+    () => ({
+      isLatex: isLatexMode,
+      hasJob,
+      hasJd,
+      loading: kwLoading,
+      error: kwError?.message ?? null,
+      canRetry: kwError?.canRetry ?? true,
+      hasKeywordList,
+      result: scoreResult,
+      mode: 'resume',
+      surface: 'workspace',
+      jobSource: 'saved',
+      tokenEstimate: KEYWORD_TOKENS_ESTIMATE,
+    }),
+    [isLatexMode, hasJob, hasJd, kwLoading, kwError, hasKeywordList, scoreResult],
+  );
+
+  const scoreChipLabel = useMemo(() => chipText(displayState), [displayState]);
 
   useEffect(() => {
     const stored = Number(localStorage.getItem(RIGHT_WIDTH_KEY));
@@ -174,36 +258,36 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
   return (
     <div className="flex flex-col flex-1 min-h-0 border border-[#dadce0] rounded-xl overflow-hidden bg-white">
       {/* ------------------------------------------------ top bar */}
-      <div className="flex items-center gap-2 px-3 py-2 bg-[#f8f9fa] border-b border-[#dadce0] flex-wrap">
-        <button onClick={() => setRailOpen(!railOpen)} className="p-1.5 text-[#5f6368] hover:text-[#202124]" title={railOpen ? 'Hide sidebar' : 'Show sidebar'}>
+      <div className="flex items-center gap-1 px-2 py-1.5 bg-[#f8f9fa] border-b border-[#dadce0] whitespace-nowrap min-w-0">
+        <button onClick={() => setRailOpen(!railOpen)} className="p-1 text-[#5f6368] hover:text-[#202124] shrink-0" title={railOpen ? 'Hide sidebar' : 'Show sidebar'}>
           {railOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
         </button>
 
         {/* Code | Visual */}
-        <div className="flex bg-white border border-[#dadce0] rounded-lg p-0.5">
+        <div className="flex bg-white border border-[#dadce0] rounded-lg p-0.5 shrink-0">
           <button
             onClick={() => !isLatexMode && setView('visual')}
             disabled={isLatexMode}
-            className={`flex items-center gap-1 px-3 py-1 rounded-md text-sm font-medium transition ${view === 'visual' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124] disabled:opacity-40'}`}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition ${view === 'visual' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124] disabled:opacity-40'}`}
             title={isLatexMode ? 'Ejected to LaTeX: visual editing disabled' : 'Visual editor'}
           >
-            <Eye className="h-3.5 w-3.5" /> Visual
+            <Eye className="h-3.5 w-3.5 shrink-0" /> Visual
           </button>
           <button
             onClick={() => setView('code')}
-            className={`flex items-center gap-1 px-3 py-1 rounded-md text-sm font-medium transition ${view === 'code' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124]'}`}
+            className={`flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition ${view === 'code' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124]'}`}
           >
-            <Code2 className="h-3.5 w-3.5" /> Code
+            <Code2 className="h-3.5 w-3.5 shrink-0" /> Code
           </button>
         </div>
 
         {/* Recompile + auto */}
-        <div className="flex items-center bg-white border border-[#dadce0] rounded-lg">
-          <button onClick={() => compile()} disabled={isCompiling} className="flex items-center gap-1.5 px-3 py-1 text-sm font-medium text-[#1e8e3e] hover:bg-green-50 rounded-l-lg disabled:opacity-50">
-            {isCompiling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+        <div className="flex items-center bg-white border border-[#dadce0] rounded-lg shrink-0">
+          <button onClick={() => compile()} disabled={isCompiling} className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#1e8e3e] hover:bg-green-50 rounded-l-lg disabled:opacity-50 whitespace-nowrap shrink-0">
+            {isCompiling ? <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> : <RefreshCw className="h-3.5 w-3.5 shrink-0" />}
             Recompile
           </button>
-          <label className="flex items-center gap-1 px-2 py-1 text-xs text-[#5f6368] border-l border-[#dadce0] cursor-pointer select-none" title="Recompile automatically as you edit">
+          <label className="flex items-center gap-1 px-1.5 py-1 text-xs text-[#5f6368] border-l border-[#dadce0] cursor-pointer select-none whitespace-nowrap shrink-0" title="Recompile automatically as you edit">
             <input type="checkbox" checked={autoCompile} onChange={(e) => setAutoCompile(e.target.checked)} />
             auto
           </label>
@@ -213,7 +297,7 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
         {(errorCount > 0 || warningCount > 0) && (
           <button
             onClick={() => setView('code')}
-            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold ${errorCount > 0 ? 'bg-[#d93025] text-white' : 'bg-amber-400 text-amber-950'}`}
+            className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 ${errorCount > 0 ? 'bg-[#d93025] text-white' : 'bg-amber-400 text-amber-950'}`}
             title={compileLog || 'Compile issues: open Code view for line markers'}
           >
             {errorCount > 0 ? errorCount : warningCount}
@@ -222,35 +306,53 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
 
         {/* Page meter */}
         {pages !== null && (
-          <span className="text-xs text-[#5f6368]" title="Real page count from the compiled PDF">
+          <span
+            className="text-xs text-[#5f6368] whitespace-nowrap shrink-0 tabular-nums"
+            title={
+              trimEstimate > 0
+                ? `Real page count from the compiled PDF (trim ~${trimEstimate} bullets to fit ${pages - 1})`
+                : 'Real page count from the compiled PDF'
+            }
+          >
             {pages} page{pages === 1 ? '' : 's'}
-            {trimEstimate > 0 && ` (trim ~${trimEstimate} bullets to fit ${pages - 1})`}
           </span>
         )}
 
-        <div className="flex-1" />
-
         {/* Right-side tools */}
-        <button onClick={() => setSidePanel(sidePanel === 'design' ? null : 'design')} disabled={isLatexMode} className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm ${sidePanel === 'design' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124]'} disabled:opacity-40`} title="Design tokens">
-          <Palette className="h-4 w-4" /> Design
+        <button onClick={() => setSidePanel(sidePanel === 'design' ? null : 'design')} disabled={isLatexMode} className={`ml-auto flex items-center gap-1 px-1.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${sidePanel === 'design' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124]'} disabled:opacity-40`} title="Design tokens">
+          <Palette className="h-3.5 w-3.5 shrink-0" /> Design
         </button>
-        <button onClick={() => setSidePanel(sidePanel === 'templates' ? null : 'templates')} disabled={isLatexMode} className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm ${sidePanel === 'templates' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124]'} disabled:opacity-40`} title="Template gallery">
-          <LayoutGrid className="h-4 w-4" /> Templates
+        <button onClick={() => setSidePanel(sidePanel === 'templates' ? null : 'templates')} disabled={isLatexMode} className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 ${sidePanel === 'templates' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124]'} disabled:opacity-40`} title="Template gallery">
+          <LayoutGrid className="h-3.5 w-3.5 shrink-0" /> Templates
         </button>
-        <button onClick={() => setSidePanel(sidePanel === 'feedback' ? null : 'feedback')} className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm ${sidePanel === 'feedback' ? 'bg-[#1a73e8] text-white' : 'text-[#5f6368] hover:text-[#202124]'}`} title="JD match analysis">
-          <BarChart3 className="h-4 w-4" /> Match
+        <button
+          type="button"
+          onClick={() => setSidePanel(sidePanel === 'score' ? null : 'score')}
+          className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 tabular-nums transition ${
+            sidePanel === 'score'
+              ? 'bg-[#1a73e8] text-white border-[#1a73e8]'
+              : 'bg-white text-[#202124] border-[#dadce0] hover:border-[#1a73e8] hover:text-[#1a73e8]'
+          }`}
+          title="Score"
+        >
+          {kwLoading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+          ) : (
+            <BarChart3 className="h-3.5 w-3.5 shrink-0" />
+          )}
+          {scoreChipLabel}
         </button>
 
         {linkedJobId && (
-          <Link href={`/cover-letters?jobId=${linkedJobId}`} className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm text-[#5f6368] hover:text-[#202124]" title="Write a cover letter for this job">
-            <Mail className="h-4 w-4" /> Cover letter
+          <Link href={`/cover-letters?jobId=${linkedJobId}`} className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-xs font-medium text-[#5f6368] hover:text-[#202124] whitespace-nowrap shrink-0" title="Write a cover letter for this job">
+            <Mail className="h-3.5 w-3.5 shrink-0" /> Cover letter
           </Link>
         )}
 
         {/* Download */}
-        <div className="relative">
-          <button onClick={() => setDownloadOpen(!downloadOpen)} className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-sm text-[#5f6368] hover:text-[#202124]">
-            <Download className="h-4 w-4" /> Download ▾
+        <div className="relative shrink-0">
+          <button onClick={() => setDownloadOpen(!downloadOpen)} className="flex items-center gap-1 px-1.5 py-1 rounded-lg text-xs font-medium text-[#5f6368] hover:text-[#202124] whitespace-nowrap shrink-0">
+            <Download className="h-3.5 w-3.5 shrink-0" /> Download ▾
           </button>
           {downloadOpen && (
             <div className="absolute right-0 z-30 mt-1 w-36 bg-white border border-[#dadce0] rounded-xl shadow-xl py-1" onMouseLeave={() => setDownloadOpen(false)}>
@@ -264,11 +366,11 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
         {/* Autosave status / eject / revert */}
         <SaveStatus state={saveState} onSave={() => save()} />
         {isLatexMode ? (
-          <button onClick={() => setShowRevert(true)} className="px-2.5 py-1 rounded-lg text-sm text-[#5f6368] border border-[#dadce0] hover:text-[#202124]" title="Back to the structured version">
+          <button onClick={() => setShowRevert(true)} className="px-1.5 py-1 rounded-lg text-xs font-medium text-[#5f6368] border border-[#dadce0] hover:text-[#202124] whitespace-nowrap shrink-0" title="Back to the structured version">
             Revert to structured
           </button>
         ) : (
-          <button onClick={() => setShowEject(true)} className="px-2.5 py-1 rounded-lg text-sm text-[#5f6368] border border-[#dadce0] hover:text-[#202124]" title="Edit the LaTeX directly (one-way for this version)">
+          <button onClick={() => setShowEject(true)} className="px-1.5 py-1 rounded-lg text-xs font-medium text-[#5f6368] border border-[#dadce0] hover:text-[#202124] whitespace-nowrap shrink-0" title="Edit the LaTeX directly (one-way for this version)">
             Eject to LaTeX
           </button>
         )}
@@ -361,7 +463,8 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
               design={design}
               setContent={setContent}
               setDesign={setDesign}
-              jd={(doc.job as any)?.jdText}
+              jd={activeJob?.jdText}
+              faultyBullets={scoreResult.parts.bullets.measured ? scoreResult.parts.bullets.detail.faulty : []}
               onSectionRef={(key, el) => {
                 if (el) sectionEls.current.set(key, el);
                 else sectionEls.current.delete(key);
@@ -396,8 +499,10 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
           {sidePanel && (
             <div className="absolute inset-0 bg-white overflow-y-auto z-10 border-l border-[#dadce0]">
               <div className="flex justify-between items-center px-4 pt-3">
-                <span className="text-xs font-semibold uppercase tracking-wide text-[#5f6368]">{sidePanel}</span>
-                <button onClick={() => setSidePanel(null)} className="text-[#5f6368] hover:text-[#202124] text-lg leading-none">×</button>
+                <span className="text-xs font-semibold uppercase tracking-wide text-[#5f6368]">
+                  {SIDE_PANEL_LABELS[sidePanel]}
+                </span>
+                <button onClick={() => setSidePanel(null)} className="text-[#5f6368] hover:text-[#202124] text-lg leading-none" aria-label="Close panel">×</button>
               </div>
               {sidePanel === 'design' && <DesignPanel design={design} setDesign={setDesign} />}
               {sidePanel === 'templates' && (
@@ -408,14 +513,37 @@ export function ResumeWorkspace({ ws }: { ws: Workspace }) {
                   onPick={(t) => { setTemplateId(t); setSidePanel(null); }}
                 />
               )}
-              {sidePanel === 'feedback' && (
+              {sidePanel === 'score' && (
                 <div className="p-4">
-                  {/* No autoRun: a scan is one Gemini call, so it runs when the
-                      user clicks "Run match scan", not every time the panel opens. */}
-                  {/* Keyed by resume: the panel keeps its own job selection, so
-                      without a remount it would still hold the previous resume's
-                      job after a switch and scan against the wrong one. */}
-                  <MatchPanel key={doc._id} jobs={jobs} defaultJobId={(doc.job as any)?._id} />
+                  <ScorePanel
+                    displayState={displayState}
+                    jdLength={activeJdText.length}
+                    promptText={promptInfo.text}
+                    promptTruncated={promptInfo.truncated}
+                    onFetchKeywords={(opts) => {
+                      if (activeJob?._id) fetchJobKeywords(activeJob._id, opts);
+                    }}
+                    advice={adviceByResume[doc._id] ?? null}
+                    currentKeywordKey={currentKeywordKey}
+                    onFetchAdvice={() => {
+                      if (!activeJob?._id) return;
+                      const kwMeasured = scoreResult.parts.keywords.measured;
+                      fetchResumeAdvice({
+                        resumeId: doc._id,
+                        jobId: activeJob._id,
+                        promptText: promptInfo.text,
+                        promptTruncated: promptInfo.truncated,
+                        keywordKey: currentKeywordKey,
+                        foundKeywords: kwMeasured
+                          ? scoreResult.parts.keywords.detail.found.map((t) => t.term)
+                          : undefined,
+                        missingKeywords: kwMeasured
+                          ? scoreResult.parts.keywords.detail.missing.map((t) => t.term)
+                          : undefined,
+                      });
+                    }}
+                    adviceTokenEstimate={ADVICE_TOKENS_ESTIMATE}
+                  />
                 </div>
               )}
             </div>
@@ -501,10 +629,10 @@ function SaveStatus({ state, onSave }: { state: AutosaveState; onSave: () => voi
     return (
       <button
         onClick={onSave}
-        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#d93025] text-white hover:opacity-90"
+        className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-[#d93025] text-white hover:opacity-90 whitespace-nowrap shrink-0"
         title="Automatic saving failed repeatedly. Your changes are kept in this tab, click to retry."
       >
-        <CloudOff className="h-3.5 w-3.5" /> Save failed, retry
+        <CloudOff className="h-3.5 w-3.5 shrink-0" /> Save failed, retry
       </button>
     );
   }
@@ -513,23 +641,23 @@ function SaveStatus({ state, onSave }: { state: AutosaveState; onSave: () => voi
     // would send nothing. The banner under the top bar carries the action.
     return (
       <span
-        className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#d93025] text-white"
+        className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-[#d93025] text-white whitespace-nowrap shrink-0"
         title="This resume was changed in another tab. Use Reload latest to continue."
       >
-        <CloudOff className="h-3.5 w-3.5" /> Not saved
+        <CloudOff className="h-3.5 w-3.5 shrink-0" /> Not saved
       </span>
     );
   }
   const view = {
-    saved: { label: 'Saved', cls: 'text-[#5f6368]', icon: <Check className="h-3.5 w-3.5 text-[#1e8e3e]" /> },
-    pending: { label: 'Unsaved changes', cls: 'text-[#5f6368]', icon: <span className="h-2 w-2 rounded-full bg-[#f9ab00]" /> },
-    saving: { label: 'Saving…', cls: 'text-[#5f6368]', icon: <Loader2 className="h-3.5 w-3.5 animate-spin" /> },
-    retrying: { label: 'Save failed, retrying…', cls: 'text-amber-700', icon: <Loader2 className="h-3.5 w-3.5 animate-spin" /> },
+    saved: { label: 'Saved', cls: 'text-[#5f6368]', icon: <Check className="h-3.5 w-3.5 text-[#1e8e3e] shrink-0" /> },
+    pending: { label: 'Unsaved changes', cls: 'text-[#5f6368]', icon: <span className="h-2 w-2 rounded-full bg-[#f9ab00] shrink-0" /> },
+    saving: { label: 'Saving…', cls: 'text-[#5f6368]', icon: <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> },
+    retrying: { label: 'Save failed, retrying…', cls: 'text-amber-700', icon: <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> },
   }[state];
   return (
     <button
       onClick={onSave}
-      className={`flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs ${view.cls} hover:bg-[#f1f3f4]`}
+      className={`flex items-center gap-1 px-1.5 py-1 rounded-lg text-xs whitespace-nowrap shrink-0 ${view.cls} hover:bg-[#f1f3f4]`}
       title="Changes save automatically. Click to save now."
     >
       {view.icon} {view.label}

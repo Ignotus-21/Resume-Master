@@ -16,7 +16,7 @@ const PRIMARY_LINKS = [
 
 const TOOL_LINKS = [
   { href: '/cover-letters', label: 'Cover Letters', icon: Mail },
-  { href: '/ats-checker', label: 'ATS Checker', icon: Gauge },
+  { href: '/resume-check', label: 'Resume check', icon: Gauge },
   { href: '/interview', label: 'Mock Interview', icon: MessagesSquare },
   // Analytics moved into Job Tracker (/dashboard) — see AnalyticsView; no
   // longer a separate destination here.
